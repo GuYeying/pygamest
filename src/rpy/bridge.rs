@@ -157,9 +157,9 @@ pub(crate) fn blit_area<T: BdTarget>(
     }
     let (sw, sh) = src.surface.size32();
     let (aw, ah) = (area.w as f32, area.h as f32);
-    // dest 平移 × 会话 transform 复合（corners 直算——状态不污染）
-    let m = target.model()
-        * glam::Mat4::from_translation(glam::Vec3::new(dest.0 as f32, dest.1 as f32, 0.0));
+    // dest 平移直烘（会话 model 变换已删除 2026-11-28——dest 即会话空间
+    // 绝对位；corners 直算——状态不污染）
+    let m = glam::Mat4::from_translation(glam::Vec3::new(dest.0 as f32, dest.1 as f32, 0.0));
     let corner = |x: f32, y: f32| {
         let p = m.transform_point3(glam::Vec3::new(x, y, 0.0));
         [p.x, p.y, p.z]

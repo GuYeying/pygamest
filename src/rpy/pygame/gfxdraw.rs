@@ -406,36 +406,10 @@ use std::cell::Cell;
             Ok(())
         }
 
-        /// set_transform(f, model)：会话持久变换——**服务 draw_surface 系
-        /// / draw_spine / draw_ozz 桥**（这些桥的顶点按此矩阵 CPU 烘）。
-        /// draw_batch 不读此状态（transform 走 kwargs 参数自包含）。
-        /// ⚠️ 退役条件：spine/ozz 桥 transform kwarg 化 + draw_surface
-        /// 系迁移完成后删除（spine/ozz 桥 CPU 烘改造属下一批）。
-        #[pyfunction]
-        fn set_transform(
-            f: PyObjectRef,
-            model: PyRef<crate::rpy::pygame::math::math::PyMat4>,
-            vm: &VirtualMachine,
-        ) -> PyResult<()> {
-            match route(&f, vm)? {
-                Target::Surf(s) => s.surface.with_batch(|b| b.set_model(model.0.get())),
-                Target::Active => bridge::with_session(vm, |t| t.set_transform(model.0.get()))?,
-                Target::Targets => bridge::with_mrt_session(vm, |t| t.set_transform(model.0.get()))?,
-            }
-            Ok(())
-        }
-
-
-        /// reset_transform(f)：回恒等变换
-        #[pyfunction]
-        fn reset_transform(f: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
-            match route(&f, vm)? {
-                Target::Surf(s) => s.surface.with_batch(|b| b.reset_model()),
-                Target::Active => bridge::with_session(vm, |t| t.reset_transform())?,
-                Target::Targets => bridge::with_mrt_session(vm, |t| t.reset_transform())?,
-            }
-            Ok(())
-        }
+        // ── set_transform / reset_transform 已删除（2026-11-28 彻底剔除
+        //    ——会话持久变换状态机退役：draw_* 全族 per-call transform=
+        //    自包含，隐藏会话矩阵 = 静默双重变换陷阱；blit_area dest =
+        //    会话空间绝对位）──
 
         // ── draw_batch 统一口（v1 批次：VertexBuf + gen_* 生成器族；
         // push/set_topology/set_transform 全局口均退役）─────────────
@@ -681,8 +655,9 @@ use std::cell::Cell;
         /// 顶点流 → 目标 batch 的**统一渲染核心**（2026-11-27 定约：
         /// draw_batch 与 3D 便捷口共用同一条渲染路径——几何/拓扑/索引
         /// 由调用方备好，本函数只管三路由 + 状态落段）。
-        /// transform=None = 沿用会话当前变换（draw_batch 语义）；
-        /// 3D 便捷口坐标已绝对化，显式传单位阵（不继承会话变换）。
+        /// transform = **py 侧 CPU 烘**（会话 model 状态机已删除
+        /// 2026-11-28——per-call 矩阵烘进顶点，无隐藏状态）；
+        /// 3D 便捷口坐标已绝对化，不传（None 直通）。
         fn draw_stream_core(
             vm: &VirtualMachine,
             f: &PyObjectRef,
@@ -694,31 +669,38 @@ use std::cell::Cell;
             state: DrawState,
             wireframe: bool,
         ) -> PyResult<()> {
+            // per-call transform CPU 烘（affine——与旧 batch bake 的
+            // transform_point3 逐位同构）
+            let baked;
+            let points = match transform {
+                Some(m) => {
+                    baked = points
+                        .chunks_exact(3)
+                        .flat_map(|c| {
+                            let p = m.transform_point3(glam::Vec3::new(c[0], c[1], c[2]));
+                            [p.x, p.y, p.z]
+                        })
+                        .collect::<Vec<f32>>();
+                    &baked[..]
+                }
+                None => points,
+            };
             match route(f, vm)? {
                 Target::Surf(s) => {
                     let c = color.unwrap_or_else(|| s.surface.current_draw_color());
                     s.surface.with_batch(|b| {
-                        if let Some(m) = transform {
-                            b.set_model(m);
-                        }
                         b.push_stream_state(topo, points, indices, c, state, wireframe);
                     });
                 }
                 Target::Active => bridge::with_session(vm, |t| {
                     let c = color.unwrap_or_else(|| t.current_draw_color());
                     t.with_batch(|b| {
-                        if let Some(m) = transform {
-                            b.set_model(m);
-                        }
                         b.push_stream_state(topo, points, indices, c, state, wireframe);
                     });
                 })?,
                 Target::Targets => bridge::with_mrt_session(vm, |t| {
                     let c = color.unwrap_or_else(|| t.current_draw_color());
                     t.with_batch(|b| {
-                        if let Some(m) = transform {
-                            b.set_model(m);
-                        }
                         b.push_stream_state(topo, points, indices, c, state, wireframe);
                     });
                 })?,

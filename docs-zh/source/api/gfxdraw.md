@@ -84,8 +84,9 @@ with screen.render() as t:
     pygame.gfxdraw.draw_batch(t, seg)     # 默认色/无变换
 ```
 
-- `transform=None`：不设模型矩阵（走会话当前值，通常恒等——旧代码靠
-  `set_transform` 的写法已无现役消费方，3D 一律显式传矩阵）
+- `transform=None`：不设模型矩阵（恒等直通；显式矩阵 py 侧 CPU 烘——
+  **会话持久变换已删除**（2026-11-28），`set_transform` /
+  `reset_transform` 不存在，变换只有 per-call `transform=` 一条路）
 - `color=None`：会话当前色，**默认引擎紫 `(128, 0, 128)`**——彩色场景
   务必逐个给色（否则一屏同色分不清结构）
 - `wireframe=None`：沿用会话当前线框开关
@@ -165,22 +166,6 @@ Rust 内生成位置流，返回 `VertexBuf`——性能与生成全程不落地
   `cylinder(f, base_center, r, h)` 等带绝对坐标的便捷口）**已删除**，
   文档/案例里再出现即过期写法。
 
-## <span class="c-func">会话变换（仅 mesh 口残留）</span>
-
-#### <span class="c-func">set_transform(f, model)</span>
-
-会话持久变换。**现役只剩一个消费方**：`mesh` 通用网格口（不收
-`transform=`，顶点按此矩阵烘）。`draw_batch` / `draw_surface` /
-`draw_spine` / `draw_ozz_quads` / `draw_ozz_bones` 全部改收 per-call
-`transform=`，不读此状态——新代码不要再依赖它（候补退役）。
-
-- :param model: 模型矩阵（Mat4）
-- :type model: Mat4
-
-#### <span class="c-func">reset_transform(f)</span>
-
-回恒等变换。
-
 ## <span class="c-func">贴图通道（draw_surface）</span>
 
 #### <span class="c-func">draw_surface(f, src, transform=None, src_rect=None, dst_rect=None, tint=None, blend=None)</span>
@@ -210,7 +195,7 @@ pygame.gfxdraw.draw_surface(t, sheet,
 
 | 口 | 签名要点 |
 |---|---|
-| `mesh` | `mesh(f, surface, positions, uvs, indices, color=None)`——带贴图三角网格通用口（外部数据流消费；**唯一仍读 `set_transform` 的桥**） |
+| `mesh` | `mesh(f, surface, positions, uvs, indices, color=None)`——带贴图三角网格通用口（外部数据流消费；顶点 = 会话空间绝对坐标，无会话变换） |
 | `draw_spine` | `draw_spine(f, skeleton, pages, transform=None)`——spine 命令流 → 网格上屏 |
 | `draw_ozz_quads` | `draw_ozz_quads(f, player, scale=1.0, cx=0.0, cy=0.0, size=14.0, transform=None)`——ozz 关节盒体 |
 | `draw_ozz_bones` | `draw_ozz_bones(f, player, scale=1.0, cx=0.0, cy=0.0, transform=None)`——骨架线（调试形态） |
