@@ -32,51 +32,10 @@ use std::cell::Cell;
     // batch 上屏——渲染中心在 pygame；各适配库自持管线，底层类型走
     // pygamest）────────────────────────────────────────────────────
 
-    /// mesh(f, surface, positions, uvs, indices, color=None)：任意带贴图
-    /// 三角网格通用口——positions/uvs 扁平 f32（uv 纹理域直传），indices
-    /// 三角索引按 3 展开；外部动画运行时数据流的消费插座。
-    #[pyfunction]
-    fn mesh(
-        f: PyObjectRef,
-        surface: Option<PyRef<PySurface>>,
-        positions: Vec<f32>,
-        uvs: Vec<f32>,
-        indices: Vec<u16>,
-        color: Option<SfColor>,
-        vm: &VirtualMachine,
-    ) -> PyResult<()> {
-        let rgba: [f32; 4] = match color {
-            Some(c) => [
-                c.0[0] as f32 / 255.0,
-                c.0[1] as f32 / 255.0,
-                c.0[2] as f32 / 255.0,
-                c.0[3] as f32 / 255.0,
-            ],
-            None => [1.0, 1.0, 1.0, 1.0],
-        };
-        // 纯色路径 = 1×1 白 Surface（draw_mesh 签名必选纹理——回退后形态）
-        let white = starfish_pygame::render::Surface::from_rgba8(
-            (1, 1),
-            &[255, 255, 255, 255],
-        );
-        let tex: &starfish_pygame::render::Surface = match surface.as_deref() {
-            Some(s) => &s.surface,
-            None => &white,
-        };
-        use starfish_pygame::render::DrawTarget;
-        match route(&f, vm)? {
-            Target::Surf(s) => {
-                DrawTarget::draw_mesh(&*s.surface, tex, &positions, &uvs, &indices, rgba)
-            }
-            Target::Active => bridge::with_session(vm, |t| {
-                DrawTarget::draw_mesh(t, tex, &positions, &uvs, &indices, rgba)
-            })?,
-            Target::Targets => bridge::with_mrt_session(vm, |t| {
-                DrawTarget::draw_mesh(t, tex, &positions, &uvs, &indices, rgba)
-            })?,
-        }
-        Ok(())
-    }
+    // ── mesh py 口已删除（2026-11-28 用户定夺）——能力是自建管线路线
+    //    （ac.mesh + ac.pipeline + raw pass）的严格真子集：2D 锁死、单
+    //    一均匀色、状态不可控、零例案使用。引擎 DrawTarget::draw_mesh
+    //    保留（spine/ozz 桥内部承重）。带贴图几何/特效 → 自建管线。──
 
     /// draw_spine(f, skeleton, pages)：spine 骨架渲染——chine render()
     /// 命令流 → mesh 上屏（uv 翻 v：page 域 y 向下 → 引擎 v 向上；

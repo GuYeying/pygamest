@@ -18,9 +18,12 @@ pygame.gfxdraw.draw_batch(
     t, pygame.gfxdraw.gen_circle(22), color=(255, 200, 0, 255),
     transform=pygame.math.mat4_translation(150, 30, 0))
 pygame.gfxdraw.draw_batch(
-    t, pygame.gfxdraw.gen_box([-1, -1, -1], [1, 1, 1]), color=(90, 120, 220, 255),
-    cull="back")
+    t, pygame.gfxdraw.gen_box([-1, -1, -1], [1, 1, 1]), color=(90, 120, 220, 255))
 ```
+
+剔除不在这里——`gen_*` 闭实体已把 `buf.cull = "back"` 烤进顶点批（绕序
+一致外向），要改就写 `buf.cull = "none"`；`draw_batch` 没有 `cull` kwarg
+（2026-11-28 退役，传了即 `TypeError`）。
 
 `wireframe=True` / `blend="additive"` 同一个位置给——都是一次性的。
 

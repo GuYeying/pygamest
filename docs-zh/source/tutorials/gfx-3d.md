@@ -33,10 +33,9 @@ async def main():
             pygame.gfxdraw.set_camera(rt, cam)
 
             pygame.gfxdraw.draw_batch(rt, floor_buf, color=(70, 74, 92, 255))
-            pygame.gfxdraw.draw_batch(rt, cube_buf, color=(60, 120, 200, 255),
-                                      cull="back")
+            pygame.gfxdraw.draw_batch(rt, cube_buf, color=(60, 120, 200, 255))
             pygame.gfxdraw.draw_batch(rt, sphere_buf, transform=t_sphere,
-                                      color=(200, 90, 60, 255), cull="back")
+                                      color=(200, 90, 60, 255))
 
             pygame.gfxdraw.clear_camera(rt)   # 摘透视 → 回目标尺寸像素正交
             # ...2D HUD（中心系像素坐标直用）...
@@ -57,9 +56,10 @@ async def main():
 | `gen_polygon3d(points)` | 平面多边形（扁平 `[x,y,z,...]`——Newell 平面基三角化） |
 
 摆位全靠 `draw_batch(transform=Mat4)`（球/柱/锥没有 `center` 参数——
-用 `mat4_translation` 补位）。闭合体统一 **CCW 外向绕序**，`cull="back"`
-剔背向面（内容层按 Ccw = 正面裁决）。
+用 `mat4_translation` 补位）。闭合体统一 **CCW 外向绕序**，生成器已把
+`buf.cull = "back"` 烤进顶点批（内容层按 Ccw = 正面裁决）；要关剔除就
+写 `buf.cull = "none"`——`draw_batch` 没有 `cull` kwarg（2026-11-28 退役）。
 
 要点：角度制参数（`quat_from_axis_angle` 收度数、相机 fov 同款约定）；
-颜色/线框/混合/剔除全部是 [逐次绘制参数](core-concepts.md)；完整案例
-`gfx3d_demo.py`。
+颜色/线框/混合是 [逐次绘制参数](core-concepts.md)，剔除随顶点批
+（`buf.cull`）；完整案例 `gfx3d_demo.py`。

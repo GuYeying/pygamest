@@ -35,7 +35,9 @@ pygame.render.game_camera_ortho(w, h, w, h))`，或会话段级
 
 [旧口退役] 会话上的**图元便捷口**（`r.rect` / `r.circle` / `r.line`…）
 与整张贴图 `blit` 已剔除——图元走本模块，贴图走 `draw_surface`。会话
-仍留低层逃逸舱 `fill` / `quad` / `vertices` / `blit_area`。
+仍留低层逃逸舱 `fill` / `quad` / `vertices` / `blit_area`。`mesh` 插座
+口也已退役（2026-11-28）——带贴图几何/特效一律自建管线（见插座表下
+注记）。
 
 [混合/剔除] `blend` **逐次参数**（2026-11-27 per-call 参数化）：
 `draw_batch(..., blend=...)` / `draw_surface(..., blend=...)`。取值
@@ -195,10 +197,15 @@ pygame.gfxdraw.draw_surface(t, sheet,
 
 | 口 | 签名要点 |
 |---|---|
-| `mesh` | `mesh(f, surface, positions, uvs, indices, color=None)`——带贴图三角网格通用口（外部数据流消费；顶点 = 会话空间绝对坐标，无会话变换） |
 | `draw_spine` | `draw_spine(f, skeleton, pages, transform=None)`——spine 命令流 → 网格上屏 |
 | `draw_ozz_quads` | `draw_ozz_quads(f, player, scale=1.0, cx=0.0, cy=0.0, size=14.0, transform=None)`——ozz 关节盒体 |
 | `draw_ozz_bones` | `draw_ozz_bones(f, player, scale=1.0, cx=0.0, cy=0.0, transform=None)`——骨架线（调试形态） |
+
+**`mesh` 口已删除**（2026-11-28——能力是自建管线路线的严格真子集：2D
+锁死、单一均匀色、状态不可控、零例案使用）。带贴图几何/特效/3D 网格
+一律走**自建管线**（`render.access().mesh(...)` + `pipeline(...)`
++ raw pass——见 `render.md`）；引擎内部 `draw_mesh` 保留（spine/ozz
+桥承重，不经 py 面）。
 
 ### 相机状态（clear_camera）
 
