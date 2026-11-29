@@ -1331,7 +1331,7 @@ dependencies = [
 [[package]]
 name = "egui-starfish-we"
 version = "0.1.3"
-source = "git+https://github.com/GuYeying/egui-starfish-we#d6f498a30fe7f5cb5ae77c87a6dcd927b438b9ca"
+source = "git+https://github.com/GuYeying/egui-starfish-we#e33850393c8dc9591a7b95856c613bc26c87b4ca"
 dependencies = [
  "arboard",
  "block2",

@@ -222,12 +222,34 @@ pub(crate) fn event(
     let Some(rc) = rc else {
         return Err(vm.new_runtime_error("pygame.egui 未初始化（先 init()）"));
     };
+    // 指针按键事件自带权威坐标（触摸合成的 Down/Up 尤甚——引擎只为
+    // Down/Up 合成按键、不为 Down 合成 Move）：先按事件坐标定标指针位置，
+    // 再喂按键事件。否则位置取最近一次 Move 的缓存——无移动的快速点击
+    // 落在陈旧坐标上，缓存为空时整条事件被桥层静默丢弃
+    let press_pos = match &ev.ev {
+        starfish_pygame::event::Event::MouseButtonDown { x, y, .. }
+        | starfish_pygame::event::Event::MouseButtonUp { x, y, .. } => Some((*x, *y)),
+        _ => None,
+    };
     let Some(we) = pygame_to_we(&ev.ev) else {
         return Ok(()); // egui 无关事件：静默
     };
     let mut rt = rc.borrow_mut();
-    starfish_pygame::display::with_window(|w| rt.state.on_we_event(w, &we));
+    starfish_pygame::display::with_window(|w| {
+        if let Some((x, y)) = press_pos {
+            let (px, py) = to_canvas(x, y);
+            rt.state.on_we_pointer_at(px, py);
+        }
+        rt.state.on_we_event(w, &we)
+    });
     Ok(())
+}
+
+/// 脚本事件坐标 → egui 画布域：脚本 = **中心原点 y 向上**，egui = 画布域
+/// 0..w × 0..h **y 向下**（第三方库惯例，egui 内部零感知）
+fn to_canvas(x: i32, y: i32) -> (f32, f32) {
+    let (lw, lh) = starfish_pygame::display::get_screen().logical_size();
+    (x as f32 + lw as f32 / 2.0, lh as f32 / 2.0 - y as f32)
 }
 
 /// pygame 事件 → 原始引擎事件（全保真重建；None = egui 无关变体）
@@ -255,13 +277,10 @@ fn pygame_to_we(ev: &starfish_pygame::event::Event) -> Option<starfish_we::Event
             text: text.clone(),
         },
         starfish_pygame::event::Event::MouseMotion { x, y } => {
-            // 坐标系换算（渲染统一 draw 面）：脚本事件坐标 = **中心原点
-            // y 向上**；egui = 画布域 0..w × 0..h **y 向下**（第三方库
-            // 惯例，egui 内部零感知）——喂入前转回画布域
-            let (lw, lh) = starfish_pygame::display::get_screen().logical_size();
+            let (px, py) = to_canvas(*x, *y);
             We::MouseMoved {
-                x: *x as f64 + lw as f64 / 2.0,
-                y: lh as f64 / 2.0 - *y as f64,
+                x: px as f64,
+                y: py as f64,
             }
         }
         starfish_pygame::event::Event::MouseButtonDown { button, .. } => We::MouseDown {
