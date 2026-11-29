@@ -30,23 +30,34 @@ use rapier_starfish_debug::dim2::debug::render::DebugLinesRenderer as SfDebugLin
 use rapier_starfish_debug::dim2::debug::{collect as sf_collect, DebugDraw as SfDebugDraw,
     LineSink as SfLineSink};
 use rapier_starfish_debug::dim2::prelude::{
-    ChannelEventCollector, ColliderBuilder as SfColliderBuilder, ColliderHandle,
+    ChannelEventCollector, Collider as SfCollider2,
+    ColliderBuilder as SfColliderBuilder, ColliderHandle,
     CollisionEvent, ContactForceEvent, DebugRenderMode, QueryFilter, Ray as SfRay,
     IVector as SfIVector2, ActiveEvents as SfActiveEvents, Group as SfGroup,
+    FixedJointBuilder as SfFixedJointBuilder,
     ImpulseJointHandle, InteractionGroups, InteractionTestMode,
+    InverseKinematicsOption as SfInverseKinematicsOption, JointAxesMask as SfJointAxesMask,
+    MultibodyJointHandle,
+    Pose as SfPose, DVector as SfDVector, Vector,
+    PrismaticJointBuilder as SfPrismaticJointBuilder,
+    RevoluteJointBuilder as SfRevoluteJointBuilder,
     RigidBodyBuilder as SfRigidBodyBuilder, RigidBodyHandle,
+    RopeJointBuilder as SfRopeJointBuilder,
+    SoftBodyBuilder as SfSoftBodyBuilder, SoftBodyHandle,
+    SpringCoefficients as SfSpringCoefficients,
     SpringJointBuilder as SfSpringJointBuilder2,
 };
 use rapier_starfish_debug::dim2::world::PhysicsWorld as SfPhysicsWorld;
 use rustpython_derive::{FromArgs, pyclass};
-use rustpython_vm::function::ArgIntoFloat;
+use rustpython_vm::convert::ToPyObject;
+use rustpython_vm::function::{ArgIntoFloat, OptionalOption};
 use rustpython_vm::types::Constructor;
 use rustpython_vm::{PyObjectRef, Py, PyRef, PyResult, VirtualMachine, builtins::PyType};
 
 use crate::rpy::args::SfFPoint;
 use crate::rpy::pygame_physics::{
-    PyColliderBuilder, PyDebugDraw, PyDebugLinesRenderer, PyLineSink, PyPhysicsWorld,
-    PyRigidBodyBuilder,
+    PyCharacterController, PyColliderBuilder, PyDebugDraw, PyDebugLinesRenderer, PyLineSink,
+    PyPhysicsWorld, PyRigidBodyBuilder, PySoftBodyBuilder,
 };
 
 // ── handle 打包（(generation, index) → 不透明 u64；Python 侧当黑盒 int）──
@@ -76,6 +87,62 @@ fn pack_joint(h: ImpulseJointHandle) -> u64 {
 
 fn unpack_joint(v: u64) -> ImpulseJointHandle {
     ImpulseJointHandle::from_raw_parts(v as u32, (v >> 32) as u32)
+}
+
+fn pack_soft_body(h: SoftBodyHandle) -> u64 {
+    let (index, generation) = h.into_raw_parts();
+    ((generation as u64) << 32) | index as u64
+}
+
+fn unpack_soft_body(v: u64) -> SoftBodyHandle {
+    SoftBodyHandle::from_raw_parts(v as u32, (v >> 32) as u32)
+}
+
+fn pack_multibody_joint(h: MultibodyJointHandle) -> u64 {
+    let (index, generation) = h.into_raw_parts();
+    ((generation as u64) << 32) | index as u64
+}
+
+fn unpack_multibody_joint(v: u64) -> MultibodyJointHandle {
+    MultibodyJointHandle::from_raw_parts(v as u32, (v >> 32) as u32)
+}
+
+/// 轴名 → JointAxis（关节运行时改限位/马达用；2D 只有 x/y 平移 + x 转角）
+fn joint_axis_2d(
+    name: &str,
+    vm: &VirtualMachine,
+) -> PyResult<rapier_starfish_debug::dim2::prelude::JointAxis> {
+    use rapier_starfish_debug::dim2::prelude::JointAxis as A;
+    Ok(match name {
+        "lin_x" | "x" => A::LinX,
+        "lin_y" | "y" => A::LinY,
+        "ang_x" | "ang" | "angle" => A::AngX,
+        other => {
+            return Err(vm.new_value_error(format!(
+                "axis 须为 'lin_x' / 'lin_y' / 'ang_x'，实际 {other:?}"
+            )))
+        }
+    })
+}
+
+/// Python 数字列（int / float 均收）→ f32 列
+fn flat_floats(v: &[PyObjectRef], vm: &VirtualMachine) -> PyResult<Vec<f32>> {    v.iter()
+        .map(|o| {
+            <ArgIntoFloat as rustpython_vm::TryFromObject>::try_from_object(vm, o.clone())
+                .map(|a| a.into_float() as f32)
+        })
+        .collect()
+}
+
+/// 扁平 [x,y, ...] → 顶点列（长度须为偶数）
+fn flat_vertices_2d(v: &[PyObjectRef], vm: &VirtualMachine) -> PyResult<Vec<Vector>> {
+    if v.len() % 2 != 0 {
+        return Err(vm.new_value_error("vertices 长度须为 2 的倍数（扁平 x,y）"));
+    }
+    let f = flat_floats(v, vm)?;
+    Ok(f.chunks_exact(2)
+        .map(|c| Vector::new(c[0], c[1]))
+        .collect())
 }
 
 // ── 收参结构体（构造 kwargs）────────────────────────────────────
@@ -210,7 +277,11 @@ impl Constructor for PyRigidBodyBuilder {
 pub(crate) struct ColliderBuilderArgs {
     /// "cuboid"（hx/hy 半尺寸）/ "ball"（radius）/ "capsule"（half_height
     /// + radius，纵轴 y）/ "segment"（ax ay bx by）/ "triangle"（六坐标）/
-    /// "voxels"（voxel_size 方格边长 + voxels 扁平格子坐标）
+    /// "voxels"（voxel_size 方格边长 + voxels 扁平格子坐标）/
+    /// "polyline"（vertices + indices）/ "trimesh"（vertices + indices）/
+    /// "convex_polygon"（vertices 逆时针凸多边形）/ "convex_hull"
+    /// （vertices 任意点集取凸包）/ "round_cuboid"（hx hy + border_radius）/
+    /// "heightfield"（heights 逐列高度 + scale 单元格尺寸）
     #[pyarg(any)]
     pub(crate) kind: String,
     /// 体素方格边长（米；"voxels" 用）
@@ -249,6 +320,23 @@ pub(crate) struct ColliderBuilderArgs {
     pub(crate) x3: Option<ArgIntoFloat>,
     #[pyarg(any, optional)]
     pub(crate) y3: Option<ArgIntoFloat>,
+    /// 网格/折线顶点（扁平 [x,y, ...]，米；"polyline"/"trimesh"/
+    /// "convex_polygon"/"convex_hull" 用）
+    #[pyarg(any, optional)]
+    pub(crate) vertices: Option<Vec<PyObjectRef>>,
+    /// 三角索引（扁平 [i0,i1,i2, ...]，长度须为 3 的倍数；"trimesh" 用）
+    /// / 折线索引（扁平 [i0,i1, ...]，长度须为 2 的倍数；"polyline" 可选）
+    #[pyarg(any, optional)]
+    pub(crate) indices: Option<Vec<u32>>,
+    /// 圆角半径（米；"round_cuboid" 用）
+    #[pyarg(any, optional)]
+    pub(crate) border_radius: Option<ArgIntoFloat>,
+    /// heightfield 逐列高度（米；长度 = 单元格数，沿局部 x 排布）
+    #[pyarg(any, optional)]
+    pub(crate) heights: Option<Vec<PyObjectRef>>,
+    /// heightfield 单元格尺寸 (dx, dy)（米）
+    #[pyarg(any, optional)]
+    pub(crate) scale: Option<SfFPoint>,
     /// 相对刚体原点的偏移（米）
     #[pyarg(any, optional)]
     pub(crate) translation: Option<SfFPoint>,
@@ -280,23 +368,24 @@ pub(crate) struct ColliderBuilderArgs {
     pub(crate) force_threshold: Option<ArgIntoFloat>,
 }
 
-/// create_joint(kind, body1=, body2=, ...) 收参（v1 kind = "spring"）
+/// create_joint(kind="spring"|"fixed"|"revolute"|"prismatic"|"rope", ...) 收参
 #[derive(FromArgs)]
 pub(crate) struct CreateJointArgs {
-    /// 关节种类（v1 = "spring"）
+    /// "spring" 弹簧 / "fixed" 焊接 / "revolute" 转动铰 /
+    /// "prismatic" 滑动导轨 / "rope" 绳索（只拉不推）
     #[pyarg(any)]
     pub(crate) kind: String,
     #[pyarg(any)]
     pub(crate) body1: u64,
     #[pyarg(any)]
     pub(crate) body2: u64,
-    /// 弹簧自然长（米；> 0——上游断言防线）
+    /// 弹簧自然长（米；> 0——上游断言防线；"spring" 必填）
     #[pyarg(any, optional)]
     pub(crate) rest_length: Option<ArgIntoFloat>,
-    /// 刚度
+    /// 刚度（"spring" 必填）
     #[pyarg(any, optional)]
     pub(crate) stiffness: Option<ArgIntoFloat>,
-    /// 阻尼
+    /// 阻尼（"spring" 必填）
     #[pyarg(any, optional)]
     pub(crate) damping: Option<ArgIntoFloat>,
     /// 体 1 局部系锚点（缺省质心）
@@ -305,9 +394,96 @@ pub(crate) struct CreateJointArgs {
     /// 体 2 局部系锚点（缺省质心）
     #[pyarg(any, optional)]
     pub(crate) anchor2: Option<SfFPoint>,
-    /// 两体间碰撞是否保留（缺省 false——弹簧互连体互不碰撞）
+    /// 两体间碰撞是否保留（缺省 false——互连体在铰点处互相顶开只是抖动）
     #[pyarg(any, optional)]
     pub(crate) contacts_enabled: Option<bool>,
+    /// 绳索最大长（米；"rope" 必填）
+    #[pyarg(any, optional)]
+    pub(crate) max_distance: Option<ArgIntoFloat>,
+    /// 自由轴上的行程限位 (lo, hi)（弧度制用于 revolute，米用于
+    /// prismatic / rope；缺省不限）
+    #[pyarg(any, optional)]
+    pub(crate) limits: Option<SfFPoint>,
+    /// 马达目标速度（revolute 弧度/秒，prismatic 米/秒；给了即开速度马达）
+    #[pyarg(any, optional)]
+    pub(crate) motor_velocity: Option<ArgIntoFloat>,
+    /// 马达最大力（缺省 1000——太小推不动，太大过冲）
+    #[pyarg(any, optional)]
+    pub(crate) motor_max_force: Option<ArgIntoFloat>,
+    /// 马达阻尼系数（缺省 1.0）
+    #[pyarg(any, optional)]
+    pub(crate) motor_factor: Option<ArgIntoFloat>,
+    /// 导轨轴（prismatic 用，体 1 局部系；缺省 (1, 0)）
+    #[pyarg(any, optional)]
+    pub(crate) axis: Option<SfFPoint>,
+}
+
+/// create_multibody_joint(kind, body1=, body2=, anchor1=, anchor2=) 收参
+/// （kind = "revolute" / "prismatic" / "fixed"——多体链关节，IK 的前提）
+#[derive(FromArgs)]
+pub(crate) struct CreateMultibodyJointArgs {
+    /// 关节种类："revolute"（单轴转动铰）/ "prismatic"（滑动导轨）/
+    /// "fixed"（刚性焊接）
+    #[pyarg(any)]
+    pub(crate) kind: String,
+    /// 链上的父体（链根须是 fixed 刚体）
+    #[pyarg(any)]
+    pub(crate) body1: u64,
+    /// 链上的子体
+    #[pyarg(any)]
+    pub(crate) body2: u64,
+    /// 父体局部系锚点（缺省质心）
+    #[pyarg(any, optional)]
+    pub(crate) anchor1: Option<SfFPoint>,
+    /// 子体局部系锚点（缺省质心）
+    #[pyarg(any, optional)]
+    pub(crate) anchor2: Option<SfFPoint>,
+    /// 两体间碰撞是否保留（缺省 false——相邻节在铰点处互相顶开只是抖动）
+    #[pyarg(any, optional)]
+    pub(crate) contacts_enabled: Option<bool>,
+    /// 自由轴上的行程限位 (lo, hi)（弧度 / 米；缺省不限）
+    #[pyarg(any, optional)]
+    pub(crate) limits: Option<SfFPoint>,
+    /// 马达目标速度（给即开速度马达——多体链驱动轮/履带）
+    #[pyarg(any, optional)]
+    pub(crate) motor_velocity: Option<ArgIntoFloat>,
+    /// 马达最大力（缺省 1000）
+    #[pyarg(any, optional)]
+    pub(crate) motor_max_force: Option<ArgIntoFloat>,
+    /// 马达阻尼系数（缺省 1.0）
+    #[pyarg(any, optional)]
+    pub(crate) motor_factor: Option<ArgIntoFloat>,
+    /// 导轨轴（prismatic 用；缺省 (1, 0)）
+    #[pyarg(any, optional)]
+    pub(crate) axis: Option<SfFPoint>,
+}
+
+/// solve_ik(body=, target=, angle=, max_iters=, damping=) 收参
+#[derive(FromArgs)]
+pub(crate) struct SolveIkArgs {
+    /// 链上任意一个刚体（通常取末端；按它所在的多体链求解）
+    #[pyarg(any)]
+    pub(crate) body: u64,
+    /// 目标位置（米，世界系）
+    #[pyarg(any)]
+    pub(crate) target: SfFPoint,
+    /// 目标朝向（弧度；缺省保持末端当前朝向——只追位置）
+    #[pyarg(any, optional)]
+    pub(crate) angle: Option<ArgIntoFloat>,
+    /// 迭代上限（缺省 10）
+    #[pyarg(any, optional)]
+    pub(crate) max_iters: Option<u32>,
+    /// 阻尼（缺省 1.0；小则快但可能过冲，大则稳但收敛慢）
+    #[pyarg(any, optional)]
+    pub(crate) damping: Option<ArgIntoFloat>,
+    /// 末端局部点（米，刚体自系；缺省 (0,0) = 刚体原点）——让这个点落在
+    /// target 上，而不是刚体中心（机械臂通常给指尖 `(半长, 0)`）
+    #[pyarg(any, optional)]
+    pub(crate) offset: Option<SfFPoint>,
+    /// 解完把该链的关节速度归零（缺省 true）——IK 是位置控制，
+    /// 不归零则重力速度逐帧累积，整条臂会持续下垂
+    #[pyarg(any, optional)]
+    pub(crate) damp_velocity: Option<bool>,
 }
 
 impl Constructor for PyColliderBuilder {
@@ -376,9 +552,80 @@ impl Constructor for PyColliderBuilder {
                     .collect();
                 SfColliderBuilder::voxels([s, s].into(), &cells)
             }
+            "polyline" => {
+                let Some(verts) = args.vertices.as_ref() else {
+                    return Err(vm.new_value_error("polyline 须给 vertices（扁平 [x,y, ...]）"));
+                };
+                let vs = flat_vertices_2d(verts, vm)?;
+                let idx = match args.indices.as_ref() {
+                    Some(ix) => {
+                        if ix.len() % 2 != 0 {
+                            return Err(vm.new_value_error("polyline 的 indices 长度须为 2 的倍数"));
+                        }
+                        Some(ix.chunks_exact(2).map(|c| [c[0], c[1]]).collect())
+                    }
+                    None => None,
+                };
+                SfColliderBuilder::polyline(vs, idx)
+            }
+            "trimesh" => {
+                let (Some(verts), Some(ix)) = (args.vertices.as_ref(), args.indices.as_ref())
+                else {
+                    return Err(vm.new_value_error("trimesh 须给 vertices / indices"));
+                };
+                if ix.len() % 3 != 0 {
+                    return Err(vm.new_value_error("trimesh 的 indices 长度须为 3 的倍数"));
+                }
+                let vs = flat_vertices_2d(verts, vm)?;
+                let tris: Vec<[u32; 3]> = ix.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+                SfColliderBuilder::trimesh(vs, tris)
+                    .map_err(|e| vm.new_value_error(format!("trimesh 构造失败：{e:?}")))?
+            }
+            "convex_polygon" => {
+                let Some(verts) = args.vertices.as_ref() else {
+                    return Err(vm.new_value_error("convex_polygon 须给 vertices（逆时针凸多边形）"));
+                };
+                let vs = flat_vertices_2d(verts, vm)?;
+                SfColliderBuilder::convex_polyline(vs).ok_or_else(|| {
+                    vm.new_value_error("convex_polygon 顶点非法（须凸、≥ 3 点、逆时针）")
+                })?
+            }
+            "convex_hull" => {
+                let Some(verts) = args.vertices.as_ref() else {
+                    return Err(vm.new_value_error("convex_hull 须给 vertices（任意点集）"));
+                };
+                let vs = flat_vertices_2d(verts, vm)?;
+                SfColliderBuilder::convex_hull(&vs)
+                    .ok_or_else(|| vm.new_value_error("convex_hull 退化（点数不足或共线）"))?
+            }
+            "round_cuboid" => {
+                let (Some(hx), Some(hy)) = (args.hx, args.hy) else {
+                    return Err(vm.new_value_error("round_cuboid 须给 hx / hy"));
+                };
+                let br = args.border_radius.map(|v| v.into_float() as f32).unwrap_or(0.0);
+                SfColliderBuilder::round_cuboid(
+                    hx.into_float() as f32,
+                    hy.into_float() as f32,
+                    br,
+                )
+            }
+            "heightfield" => {
+                let (Some(hs), Some(sc)) = (args.heights.as_ref(), args.scale) else {
+                    return Err(vm.new_value_error("heightfield 须给 heights / scale（单元格尺寸）"));
+                };
+                if hs.len() < 2 {
+                    return Err(vm.new_value_error("heightfield 高度列数须 ≥ 2"));
+                }
+                SfColliderBuilder::heightfield(
+                    flat_floats(hs, vm)?,
+                    [sc.0, sc.1].into(),
+                )
+            }
             other => {
                 return Err(vm.new_value_error(format!(
-                    "kind 须为 'cuboid' / 'ball' / 'capsule' / 'segment' / 'triangle' / 'voxels'，实际 {other:?}"
+                    "kind 须为 'cuboid' / 'ball' / 'capsule' / 'segment' / 'triangle' / 'voxels' / \
+                     'polyline' / 'trimesh' / 'convex_polygon' / 'convex_hull' / 'round_cuboid' / \
+                     'heightfield'，实际 {other:?}"
                 )))
             }
         };
@@ -425,8 +672,174 @@ impl Constructor for PyColliderBuilder {
     }
 }
 
+/// SoftBodyBuilder(kind="disk"|"grid"|"rope"|"polygon", 形状参数…, 材质参数…)
+///
+/// 形状参数按 kind：`disk`（center + radius + particles）/ `grid`
+/// （center + half_extents + nx ny）/ `rope`（start + end + particles）/
+/// `polygon`（points 逆时针点列）。材质参数对所有 kind 通用。
+#[derive(FromArgs)]
+pub(crate) struct SoftBodyBuilderArgs {
+    /// 软体形状（rapier 原生便捷构造器的对应物）
+    #[pyarg(any)]
+    pub(crate) kind: String,
+    /// disk/grid 中心（米；缺省原点）
+    #[pyarg(any, optional)]
+    pub(crate) center: Option<SfFPoint>,
+    /// disk 半径（米）
+    #[pyarg(any, optional)]
+    pub(crate) radius: Option<ArgIntoFloat>,
+    /// disk 边界粒子数 / rope 粒子数（缺省 24 / 10）
+    #[pyarg(any, optional)]
+    pub(crate) particles: Option<u32>,
+    /// grid 半尺寸 (hx, hy)（米）
+    #[pyarg(any, optional)]
+    pub(crate) half_extents: Option<SfFPoint>,
+    /// grid 顶点列数 / 行数（缺省 4 / 4）
+    #[pyarg(any, optional)]
+    pub(crate) nx: Option<u32>,
+    #[pyarg(any, optional)]
+    pub(crate) ny: Option<u32>,
+    /// rope 起点 / 终点（米）
+    #[pyarg(any, optional)]
+    pub(crate) start: Option<SfFPoint>,
+    #[pyarg(any, optional)]
+    pub(crate) end: Option<SfFPoint>,
+    /// polygon 顶点列（逆时针；[(x, y), ...]）
+    #[pyarg(any, optional)]
+    pub(crate) points: Option<Vec<SfFPoint>>,
+    /// 全族约束自然频率（Hz；缺省 20——越大越硬）
+    #[pyarg(any, optional)]
+    pub(crate) edge_frequency: Option<ArgIntoFloat>,
+    /// 全族阻尼比（缺省 1.0）
+    #[pyarg(any, optional)]
+    pub(crate) edge_damping: Option<ArgIntoFloat>,
+    /// 面积/体积保持（闭合面内一块材料一条约束）
+    #[pyarg(any, optional)]
+    pub(crate) volume_preservation: Option<bool>,
+    /// 目标面积倍率（> 1 充气膨胀——"压力 blob"）
+    #[pyarg(any, optional)]
+    pub(crate) volume_factor: Option<ArgIntoFloat>,
+    /// 形状匹配（把粒子拉向最佳刚体位姿——果冻感）
+    #[pyarg(any, optional)]
+    pub(crate) shape_matching: Option<bool>,
+    /// 自碰撞（自身表面折进去时互相顶住）
+    #[pyarg(any, optional)]
+    pub(crate) self_contacts: Option<bool>,
+    /// 每粒子质量（千克；缺省 1）
+    #[pyarg(any, optional)]
+    pub(crate) mass: Option<ArgIntoFloat>,
+    /// 粒子半径（米；缺省按网格步长——软体的碰撞厚度）
+    #[pyarg(any, optional)]
+    pub(crate) particle_radius: Option<ArgIntoFloat>,
+    /// 线性阻尼（速度衰减）
+    #[pyarg(any, optional)]
+    pub(crate) linear_damping: Option<ArgIntoFloat>,
+    /// 重力缩放（0 = 悬浮，1 = 正常）
+    #[pyarg(any, optional)]
+    pub(crate) gravity_scale: Option<ArgIntoFloat>,
+    /// 撕裂应变（超出即断，缺省不断）
+    #[pyarg(any, optional)]
+    pub(crate) tear_strain: Option<ArgIntoFloat>,
+}
+
+impl Constructor for PySoftBodyBuilder {
+    type Args = SoftBodyBuilderArgs;
+
+    fn py_new(
+        _cls: &Py<PyType>,
+        args: Self::Args,
+        vm: &VirtualMachine,
+    ) -> PyResult<Self> {
+        let center = args.center.map(|c| [c.0, c.1].into()).unwrap_or_default();
+        let mut b = match args.kind.as_str() {
+            "disk" => {
+                let Some(r) = args.radius else {
+                    return Err(vm.new_value_error("disk 须给 radius（半径，米）"));
+                };
+                SfSoftBodyBuilder::disk(
+                    center,
+                    r.into_float() as f32,
+                    args.particles.unwrap_or(24) as usize,
+                )
+            }
+            "grid" => {
+                let Some(he) = args.half_extents else {
+                    return Err(vm.new_value_error("grid 须给 half_extents（半尺寸，米）"));
+                };
+                SfSoftBodyBuilder::grid(
+                    center,
+                    [he.0, he.1].into(),
+                    args.nx.unwrap_or(4) as usize,
+                    args.ny.unwrap_or(4) as usize,
+                )
+            }
+            "rope" => {
+                let (Some(s), Some(e)) = (args.start, args.end) else {
+                    return Err(vm.new_value_error("rope 须给 start / end（端点，米）"));
+                };
+                SfSoftBodyBuilder::rope(
+                    [s.0, s.1].into(),
+                    [e.0, e.1].into(),
+                    args.particles.unwrap_or(10) as usize,
+                )
+            }
+            "polygon" => {
+                let Some(pts) = args.points else {
+                    return Err(vm.new_value_error("polygon 须给 points（[(x, y), ...] 逆时针）"));
+                };
+                let pts: Vec<_> = pts.iter().map(|p| [p.0, p.1].into()).collect();
+                SfSoftBodyBuilder::polygon(pts)
+            }
+            other => {
+                return Err(vm.new_value_error(format!(
+                    "kind 须为 'disk' / 'grid' / 'rope' / 'polygon'，实际 {other:?}"
+                )))
+            }
+        };
+        if args.edge_frequency.is_some() || args.edge_damping.is_some() {
+            b = b.softness(SfSpringCoefficients::new(
+                args.edge_frequency
+                    .map(|v| v.into_float() as f32)
+                    .unwrap_or(20.0),
+                args.edge_damping.map(|v| v.into_float() as f32).unwrap_or(1.0),
+            ));
+        }
+        if let Some(v) = args.volume_preservation {
+            b = b.volume_preservation(v);
+        }
+        if let Some(f) = args.volume_factor {
+            b = b.volume_factor(f.into_float() as f32);
+        }
+        if let Some(v) = args.shape_matching {
+            b = b.shape_matching(v);
+        }
+        if let Some(v) = args.self_contacts {
+            b = b.self_contacts(v);
+        }
+        if let Some(m) = args.mass {
+            b = b.particle_mass(m.into_float() as f32);
+        }
+        if let Some(r) = args.particle_radius {
+            b = b.particle_radius(r.into_float() as f32);
+        }
+        if let Some(d) = args.linear_damping {
+            b = b.linear_damping(d.into_float() as f32);
+        }
+        if let Some(g) = args.gravity_scale {
+            b = b.gravity_scale(g.into_float() as f32);
+        }
+        if let Some(t) = args.tear_strain {
+            b = b.tear_strain(t.into_float() as f32);
+        }
+        Ok(Self {
+            builder: RefCell::new(Some(b)),
+        })
+    }
+}
+
 /// DebugDraw(collider_shapes=True, contacts=True, joints=False,
-///           aabbs=False, axes=False)——渲染内容位集（rapier 原生语义）
+///           aabbs=False, axes=False, soft_bodies=False, soft_stress=False)
+/// ——渲染内容位集（rapier 原生语义）
 #[derive(FromArgs)]
 pub(crate) struct DebugDrawArgs {
     #[pyarg(any, optional)]
@@ -439,6 +852,21 @@ pub(crate) struct DebugDrawArgs {
     pub(crate) aabbs: Option<bool>,
     #[pyarg(any, optional)]
     pub(crate) axes: Option<bool>,
+    /// 软体元素线框（结构边 + 网格边；rapier DebugRenderMode::SOFT_BODIES）
+    #[pyarg(any, optional)]
+    pub(crate) soft_bodies: Option<bool>,
+    /// 软体按载荷着色（松弛→受载渐变，配 soft_bodies 用）
+    #[pyarg(any, optional)]
+    pub(crate) soft_stress: Option<bool>,
+    /// 求解器实际使用的接触约束（测穿模/接触点数用）
+    #[pyarg(any, optional)]
+    pub(crate) solver_contacts: Option<bool>,
+    /// 伪法线（调试法线朝向/接触面方向）
+    #[pyarg(any, optional)]
+    pub(crate) pseudo_normals: Option<bool>,
+    /// 软体体积接触
+    #[pyarg(any, optional)]
+    pub(crate) soft_volume_contacts: Option<bool>,
 }
 
 fn mode_from_args(
@@ -456,6 +884,11 @@ fn mode_from_args(
     set(args.joints, DebugRenderMode::JOINTS, &mut m);
     set(args.aabbs, DebugRenderMode::COLLIDER_AABBS, &mut m);
     set(args.axes, DebugRenderMode::RIGID_BODY_AXES, &mut m);
+    set(args.soft_bodies, DebugRenderMode::SOFT_BODIES, &mut m);
+    set(args.soft_stress, DebugRenderMode::SOFT_BODY_STRESS, &mut m);
+    set(args.solver_contacts, DebugRenderMode::SOLVER_CONTACTS, &mut m);
+    set(args.pseudo_normals, DebugRenderMode::PSEUDO_NORMALS, &mut m);
+    set(args.soft_volume_contacts, DebugRenderMode::SOFT_VOLUME_CONTACTS, &mut m);
     m
 }
 
@@ -516,6 +949,9 @@ impl PyRigidBodyBuilder {}
 impl PyColliderBuilder {}
 
 #[pyclass(with(Constructor))]
+impl PySoftBodyBuilder {}
+
+#[pyclass(with(Constructor))]
 impl PyPhysicsWorld {
     /// step_frame(real_dt) -> int：真实帧距累积积分（0 = 余量不足一步；
     /// 上限节流防死亡螺旋）
@@ -565,6 +1001,475 @@ impl PyPhysicsWorld {
             .ok_or_else(|| vm.new_value_error("ColliderBuilder 已被消费（insert 一次性，重建再插）"))?;
         let (bh, ch) = self.inner.borrow_mut().get().insert(rb, cb);
         Ok((pack_body(bh), pack_collider(ch)))
+    }
+
+    /// add_collider(body_handle, collider_builder) -> collider_handle：给已有
+    /// 刚体再挂一个碰撞体（单刚体多碰撞体 = 复合形状的正解——insert 只收
+    /// 一个碰撞体）
+    #[pymethod]
+    fn add_collider(
+        &self,
+        body_handle: u64,
+        collider: PyRef<PyColliderBuilder>,
+        vm: &VirtualMachine,
+    ) -> PyResult<u64> {
+        let cb = collider.builder.borrow_mut().take().ok_or_else(|| {
+            vm.new_value_error("ColliderBuilder 已被消费（add_collider 一次性，重建再挂）")
+        })?;
+        let mut w = self.inner.borrow_mut();
+        let ch = w
+            .get()
+            .insert_collider(cb, Some(unpack_body(body_handle)));
+        Ok(pack_collider(ch))
+    }
+
+    /// remove_collider(collider_handle) -> bool：单独摘除一个碰撞体
+    /// （刚体保留；无效句柄 False）
+    #[pymethod]
+    fn remove_collider(&self, collider_handle: u64) -> bool {
+        self.inner
+            .borrow_mut()
+            .get()
+            .remove_collider(unpack_collider(collider_handle))
+            .is_some()
+    }
+
+    // ── 软体面（rapier 原生 deformable body：FEM / 形状匹配 + 软接触）──
+
+    /// insert_soft_body(soft_body_builder) -> soft_body_handle
+    /// ——软体自带隐藏根刚体与碰撞面；builder 一次性消费
+    #[pymethod]
+    fn insert_soft_body(
+        &self,
+        body: PyRef<PySoftBodyBuilder>,
+        vm: &VirtualMachine,
+    ) -> PyResult<u64> {
+        let sb = body.builder.borrow_mut().take().ok_or_else(|| {
+            vm.new_value_error("SoftBodyBuilder 已被消费（insert_soft_body 一次性，重建再插）")
+        })?;
+        let h = self.inner.borrow_mut().get().insert_soft_body(sb);
+        Ok(pack_soft_body(h))
+    }
+
+    /// remove_soft_body(soft_body_handle) -> bool（连同根刚体与碰撞面一并移除）
+    #[pymethod]
+    fn remove_soft_body(&self, soft_body_handle: u64, vm: &VirtualMachine) -> PyResult<bool> {
+        self.inner
+            .borrow_mut()
+            .get()
+            .remove_soft_body(unpack_soft_body(soft_body_handle))
+            .map(|_| true)
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))
+    }
+
+    /// soft_body_particles(soft_body_handle) -> [(x, y), ...]（粒子当前世界位置）
+    #[pymethod]
+    fn soft_body_particles(
+        &self,
+        soft_body_handle: u64,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyObjectRef> {
+        let w = self.inner.borrow();
+        let sb = w
+            .get_ref()
+            .soft_bodies
+            .get(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        let pts: Vec<PyObjectRef> = sb
+            .particle_positions()
+            .map(|p| {
+                vm.ctx
+                    .new_tuple(vec![
+                        p.x.to_pyobject(vm),
+                        p.y.to_pyobject(vm),
+                    ])
+                    .into()
+            })
+            .collect();
+        Ok(vm.ctx.new_list(pts).into())
+    }
+
+    /// soft_body_cells(soft_body_handle) -> [(i, j, k), ...]（三角网格边表；
+    /// 逐格取粒子位置即可填充绘制）
+    #[pymethod]
+    fn soft_body_cells(
+        &self,
+        soft_body_handle: u64,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyObjectRef> {
+        let w = self.inner.borrow();
+        let sb = w
+            .get_ref()
+            .soft_bodies
+            .get(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        let tris: Vec<PyObjectRef> = sb
+            .cells()
+            .iter()
+            .map(|c| {
+                vm.ctx
+                    .new_tuple(vec![
+                        c.vertices[0].to_pyobject(vm),
+                        c.vertices[1].to_pyobject(vm),
+                        c.vertices[2].to_pyobject(vm),
+                    ])
+                    .into()
+            })
+            .collect();
+        Ok(vm.ctx.new_list(tris).into())
+    }
+
+    /// soft_body_edges(soft_body_handle) -> [(i, j), ...]（约束边表）
+    #[pymethod]
+    fn soft_body_edges(
+        &self,
+        soft_body_handle: u64,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyObjectRef> {
+        let w = self.inner.borrow();
+        let sb = w
+            .get_ref()
+            .soft_bodies
+            .get(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        let segs: Vec<PyObjectRef> = sb
+            .edges()
+            .iter()
+            .map(|e| {
+                vm.ctx
+                    .new_tuple(vec![
+                        e.vertices[0].to_pyobject(vm),
+                        e.vertices[1].to_pyobject(vm),
+                    ])
+                    .into()
+            })
+            .collect();
+        Ok(vm.ctx.new_list(segs).into())
+    }
+
+    /// set_particle_position(soft_body_handle, index, (x, y))：瞬移粒子
+    /// （拖拽/重置用；越界 index 报 value_error）
+    #[pymethod]
+    fn set_particle_position(
+        &self,
+        soft_body_handle: u64,
+        index: u32,
+        pos: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let sb = w
+            .get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        if index as usize >= sb.num_particles() {
+            return Err(vm.new_value_error(format!(
+                "粒子下标越界：{} / {} 个粒子",
+                index,
+                sb.num_particles()
+            )));
+        }
+        sb.set_particle_position(index as usize, [pos.0, pos.1].into());
+        Ok(())
+    }
+
+    /// soft_body_velocities(soft_body_handle) -> [(vx, vy), ...]：粒子速度
+    /// （做风/爆风吹布、读抖动强度都用它）
+    #[pymethod]
+    fn soft_body_velocities(
+        &self,
+        soft_body_handle: u64,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyObjectRef> {
+        let w = self.inner.borrow();
+        let sb = w
+            .get_ref()
+            .soft_bodies
+            .get(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        let vs: Vec<PyObjectRef> = sb
+            .particle_velocities()
+            .map(|v| vm.ctx.new_tuple(vec![v.x.to_pyobject(vm), v.y.to_pyobject(vm)]).into())
+            .collect();
+        Ok(vm.ctx.new_list(vs).into())
+    }
+
+    /// set_particle_velocity(soft_body_handle, index, (vx, vy))：给粒子抛速度
+    /// （冲击/拖动/重置初速）
+    #[pymethod]
+    fn set_particle_velocity(
+        &self,
+        soft_body_handle: u64,
+        index: u32,
+        vel: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let sb = w
+            .get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        if index as usize >= sb.num_particles() {
+            return Err(vm.new_value_error(format!(
+                "粒子下标越界：{} / {} 个粒子",
+                index,
+                sb.num_particles()
+            )));
+        }
+        sb.set_particle_velocity(index as usize, [vel.0, vel.1].into());
+        Ok(())
+    }
+
+    /// soft_body_particle_count(soft_body_handle) -> int：粒子数
+    #[pymethod]
+    fn soft_body_particle_count(&self, soft_body_handle: u64, vm: &VirtualMachine) -> PyResult<usize> {
+        let w = self.inner.borrow();
+        Ok(w.get_ref()
+            .soft_bodies
+            .get(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?
+            .num_particles())
+    }
+
+    /// soft_body_volume(soft_body_handle) -> float：当前体积/面积（压强
+    /// 反馈、充气程度监控）
+    #[pymethod]
+    fn soft_body_volume(&self, soft_body_handle: u64, vm: &VirtualMachine) -> PyResult<f32> {
+        let w = self.inner.borrow();
+        Ok(w.get_ref()
+            .soft_bodies
+            .get(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?
+            .volume())
+    }
+
+    /// set_soft_body_volume_factor(soft_body_handle, factor)：运行时改压力
+    /// 目标（充气/放气——压力软体的呼吸）
+    #[pymethod]
+    fn set_soft_body_volume_factor(
+        &self,
+        soft_body_handle: u64,
+        factor: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?
+            .set_volume_factor(factor.into_float() as f32);
+        Ok(())
+    }
+
+    /// set_particle_pinned(soft_body_handle, index, pinned)：**运行时钉住/
+    /// 松开**某个粒子（抓布料一角、松手掉落；钉住 = 无限质量、按速度
+    /// 或目标点运动）
+    #[pymethod]
+    fn set_particle_pinned(
+        &self,
+        soft_body_handle: u64,
+        index: u32,
+        pinned: bool,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let sb = w
+            .get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        if index as usize >= sb.num_particles() {
+            return Err(vm.new_value_error(format!(
+                "粒子下标越界：{index} / {} 个粒子",
+                sb.num_particles()
+            )));
+        }
+        sb.set_particle_pinned(index as usize, pinned);
+        Ok(())
+    }
+
+    /// particle_is_pinned(soft_body_handle, index) -> bool
+    #[pymethod]
+    fn particle_is_pinned(
+        &self,
+        soft_body_handle: u64,
+        index: u32,
+        vm: &VirtualMachine,
+    ) -> PyResult<bool> {
+        let w = self.inner.borrow();
+        let sb = w
+            .get_ref()
+            .soft_bodies
+            .get(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        if index as usize >= sb.num_particles() {
+            return Err(vm.new_value_error(format!(
+                "粒子下标越界：{index} / {} 个粒子",
+                sb.num_particles()
+            )));
+        }
+        Ok(sb
+            .particles()
+            .get(index as usize)
+            .map(|p| p.is_pinned())
+            .unwrap_or(false))
+    }
+
+    /// set_particle_kinematic_target(soft_body_handle, index, (x, y))：
+    /// 给**钉住的**粒子一个目标点（下一步平稳移过去——悬挂物被搬运）
+    #[pymethod]
+    fn set_particle_kinematic_target(
+        &self,
+        soft_body_handle: u64,
+        index: u32,
+        target: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let sb = w
+            .get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        if index as usize >= sb.num_particles() {
+            return Err(vm.new_value_error(format!(
+                "粒子下标越界：{index} / {} 个粒子",
+                sb.num_particles()
+            )));
+        }
+        sb.set_particle_kinematic_target(index as usize, [target.0, target.1].into());
+        Ok(())
+    }
+
+    // ── 软体力 / 冲量（风、爆炸——按粒子或整体施加）──────────────
+
+    /// soft_body_apply_force(soft_body_handle, (fx, fy))：整体施加持续力
+    /// （风场；下一帧 reset 后清空，逐帧给）
+    #[pymethod]
+    fn soft_body_apply_force(
+        &self,
+        soft_body_handle: u64,
+        force: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?
+            .add_force([force.0, force.1].into(), true);
+        Ok(())
+    }
+
+    /// soft_body_apply_particle_force(soft_body_handle, index, (fx, fy))：
+    /// 只在某个粒子上施力（捏一角）
+    #[pymethod]
+    fn soft_body_apply_particle_force(
+        &self,
+        soft_body_handle: u64,
+        index: u32,
+        force: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let sb = w
+            .get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        if index as usize >= sb.num_particles() {
+            return Err(vm.new_value_error(format!(
+                "粒子下标越界：{index} / {} 个粒子",
+                index as usize
+            )));
+        }
+        sb.add_particle_force(index as usize, [force.0, force.1].into(), true);
+        Ok(())
+    }
+
+    /// soft_body_apply_impulse(soft_body_handle, (ix, iy))：整体瞬时冲量（爆炸）
+    #[pymethod]
+    fn soft_body_apply_impulse(
+        &self,
+        soft_body_handle: u64,
+        impulse: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?
+            .apply_impulse([impulse.0, impulse.1].into(), true);
+        Ok(())
+    }
+
+    /// soft_body_apply_particle_impulse(soft_body_handle, index, (ix, iy))
+    #[pymethod]
+    fn soft_body_apply_particle_impulse(
+        &self,
+        soft_body_handle: u64,
+        index: u32,
+        impulse: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let sb = w
+            .get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
+        if index as usize >= sb.num_particles() {
+            return Err(vm.new_value_error(format!(
+                "粒子下标越界：{index} / {} 个粒子",
+                index as usize
+            )));
+        }
+        sb.apply_particle_impulse(index as usize, [impulse.0, impulse.1].into(), true);
+        Ok(())
+    }
+
+    /// soft_body_reset_forces(soft_body_handle)：清空累积外力
+    #[pymethod]
+    fn soft_body_reset_forces(&self, soft_body_handle: u64, vm: &VirtualMachine) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .soft_bodies
+            .get_mut(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?
+            .reset_forces(true);
+        Ok(())
+    }
+
+    /// soft_body_mass(soft_body_handle) -> float / soft_body_center_of_mass(...)
+    /// -> (x, y)：软体质量与世界系质心
+    #[pymethod]
+    fn soft_body_mass(&self, soft_body_handle: u64, vm: &VirtualMachine) -> PyResult<f32> {
+        let w = self.inner.borrow();
+        Ok(w.get_ref()
+            .soft_bodies
+            .get(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?
+            .mass())
+    }
+
+    /// soft_body_center_of_mass(soft_body_handle) -> (x, y)
+    #[pymethod]
+    fn soft_body_center_of_mass(
+        &self,
+        soft_body_handle: u64,
+        vm: &VirtualMachine,
+    ) -> PyResult<(f32, f32)> {
+        let w = self.inner.borrow();
+        let c = w
+            .get_ref()
+            .soft_bodies
+            .get(unpack_soft_body(soft_body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?
+            .center_of_mass();
+        Ok((c.x, c.y))
     }
 
     /// translation(body_handle) -> (x, y)（米，世界系）
@@ -695,6 +1600,295 @@ impl PyPhysicsWorld {
         Ok(())
     }
 
+    /// apply_force(body_handle, (fx, fy))：持续力（**每帧都要重新施加**——
+    /// 力在每步积分后清零，等价 rapier `add_force`）
+    #[pymethod]
+    fn apply_force(&self, body_handle: u64, force: SfFPoint, vm: &VirtualMachine) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.add_force([force.0, force.1].into(), true);
+        Ok(())
+    }
+
+    /// add_force_at_point(body_handle, (fx, fy), (px, py))：在世界点施力
+    /// （自带由力臂产生的力矩——击打/推力偏心的自然来源）
+    #[pymethod]
+    fn add_force_at_point(
+        &self,
+        body_handle: u64,
+        force: SfFPoint,
+        point: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.add_force_at_point([force.0, force.1].into(), [point.0, point.1].into(), true);
+        Ok(())
+    }
+
+    /// apply_torque(body_handle, torque)：持续力矩（每帧重施加）
+    #[pymethod]
+    fn apply_torque(&self, body_handle: u64, torque: ArgIntoFloat, vm: &VirtualMachine) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.add_torque(torque.into_float() as f32, true);
+        Ok(())
+    }
+
+    /// apply_torque_impulse(body_handle, torque)：角冲量（一次解除角动量）
+    #[pymethod]
+    fn apply_torque_impulse(
+        &self,
+        body_handle: u64,
+        torque: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.apply_torque_impulse(torque.into_float() as f32, true);
+        Ok(())
+    }
+
+    /// apply_impulse_at_point(body_handle, (ix, iy), (px, py))：在世界点
+    /// 施加冲量（球棒击球：冲量 + 由力臂产生的角冲量）
+    #[pymethod]
+    fn apply_impulse_at_point(
+        &self,
+        body_handle: u64,
+        impulse: SfFPoint,
+        point: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.apply_impulse_at_point([impulse.0, impulse.1].into(), [point.0, point.1].into(), true);
+        Ok(())
+    }
+
+    /// reset_forces(body_handle)：清零累积的力与力矩
+    #[pymethod]
+    fn reset_forces(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.reset_forces(true);
+        body.reset_torques(true);
+        Ok(())
+    }
+
+    /// angvel(body_handle) -> float：角速度（弧度/秒）
+    #[pymethod]
+    fn angvel(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<f32> {
+        let w = self.inner.borrow();
+        let body = w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        Ok(body.angvel())
+    }
+
+    /// mass(body_handle) -> float：刚体总质量（千克；由碰撞体密度累加，
+    /// fixed 体为 0）
+    #[pymethod]
+    fn mass(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<f32> {
+        let w = self.inner.borrow();
+        let body = w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        Ok(body.mass())
+    }
+
+    /// gravity_scale(body_handle) -> float：重力缩放系数
+    #[pymethod]
+    fn gravity_scale(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<f32> {
+        let w = self.inner.borrow();
+        let body = w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        Ok(body.gravity_scale())
+    }
+
+    /// set_gravity_scale(body_handle, scale)：逐体改重力（0 = 悬浮，
+    /// 负数 = 反重力——气球/羽毛/失重区）
+    #[pymethod]
+    fn set_gravity_scale(
+        &self,
+        body_handle: u64,
+        scale: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.set_gravity_scale(scale.into_float() as f32, true);
+        Ok(())
+    }
+
+    /// set_body_type(body_handle, kind)：运行时切类型（"dynamic" /
+    /// "fixed" / "kinematic"——拾取物变平台、碎块变静止、复活体归位）
+    #[pymethod]
+    fn set_body_type(&self, body_handle: u64, kind: String, vm: &VirtualMachine) -> PyResult<()> {
+        let ty = match kind.as_str() {
+            "dynamic" => rapier_starfish_debug::dim2::prelude::RigidBodyType::Dynamic,
+            "fixed" => rapier_starfish_debug::dim2::prelude::RigidBodyType::Fixed,
+            "kinematic" => rapier_starfish_debug::dim2::prelude::RigidBodyType::KinematicPositionBased,
+            other => {
+                return Err(vm.new_value_error(format!(
+                    "kind 须为 'dynamic' / 'fixed' / 'kinematic'，实际 {other:?}"
+                )))
+            }
+        };
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.set_body_type(ty, true);
+        Ok(())
+    }
+
+    /// set_locked_axes(body_handle, lock_translations=False,
+    ///                 lock_rotations=False)：运行时锁自由度（门只允许转、
+    /// 电梯只允许升）
+    #[pymethod]
+    fn set_locked_axes(
+        &self,
+        body_handle: u64,
+        lock_translations: OptionalOption<bool>,
+        lock_rotations: OptionalOption<bool>,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        if let Some(lt) = lock_translations.flatten() {
+            body.lock_translations(lt, true);
+        }
+        if let Some(lr) = lock_rotations.flatten() {
+            body.lock_rotations(lr, true);
+        }
+        Ok(())
+    }
+
+    /// set_next_kinematic_translation(body_handle, (x, y))：位置式运动学的
+    /// **目标位姿**（下一帧按 dt 插值过去并产生真实速度——推箱/载人的
+    /// 正解；直接 set_translation 是瞬移，推不动东西）
+    #[pymethod]
+    fn set_next_kinematic_translation(
+        &self,
+        body_handle: u64,
+        pos: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.set_next_kinematic_translation([pos.0, pos.1].into());
+        Ok(())
+    }
+
+    /// set_next_kinematic_rotation(body_handle, angle)：位置式运动学的
+    /// 目标朝向（弧度）
+    #[pymethod]
+    fn set_next_kinematic_rotation(
+        &self,
+        body_handle: u64,
+        angle: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.set_next_kinematic_rotation(rapier_starfish_debug::dim2::prelude::Rotation::new(
+            angle.into_float() as f32,
+        ));
+        Ok(())
+    }
+
+    /// set_ccd_enabled(body_handle, enabled)：运行时开关连续碰撞检测
+    #[pymethod]
+    fn set_ccd_enabled(
+        &self,
+        body_handle: u64,
+        enabled: bool,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.enable_ccd(enabled);
+        Ok(())
+    }
+
+    /// is_ccd_enabled(body_handle) -> bool
+    #[pymethod]
+    fn is_ccd_enabled(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<bool> {
+        let w = self.inner.borrow();
+        let body = w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        Ok(body.is_ccd_enabled())
+    }
+
+    /// sleep(body_handle)：立即置休眠（静物凑一批省算力）
+    #[pymethod]
+    fn sleep(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.sleep();
+        Ok(())
+    }
+
     /// set_gravity((gx, gy))：改重力（下一帧生效）
     #[pymethod]
     fn set_gravity(&self, g: SfFPoint) {
@@ -711,22 +1905,27 @@ impl PyPhysicsWorld {
             .is_some())
     }
 
-    /// create_joint(kind="spring", body1=, body2=, rest_length=,
-    ///               stiffness=, damping=, anchor1=, anchor2=,
-    ///               contacts_enabled=False) -> int：脉冲关节创建（返回
-    /// 关节句柄——remove_joint 消费）。v1 kind = "spring"（弹簧约束：
-    /// rest_length 自然长/ stiffness 刚度/ damping 阻尼；anchor1/anchor2
-    /// = 各自体的局部系锚点，缺省体质心）。
-    /// ⚠️ debug：`DebugDraw(set_mode(joints=True))` 后 rapier 自绘关节
-    /// 线（impulse joint 专属配色——与碰撞线框区分，弹簧不另做花哨
-    /// 渲染定约）。
-    /// ⚠️ panic 面：rest_length ≤ 0 上游断言（SpringJoint::new 文档
-    /// 契约）——须 > 0；无其余 panic 面。
+    /// create_joint(kind="spring"|"fixed"|"revolute"|"prismatic"|"rope",
+    ///               body1=, body2=, ...) -> int：脉冲关节创建（返回关节
+    /// 句柄——remove_joint 消费）。公共 kwargs：`anchor1` / `anchor2`
+    /// 各自体的局部系锚点、`contacts_enabled`、`limits=(lo, hi)` 自由轴
+    /// 行程限位、`motor_velocity=` / `motor_max_force=` 速度马达。
+    /// - "spring"：`rest_length` / `stiffness` / `damping` 全必填（> 0）
+    /// - "fixed"：焊死两体（可带 `softness` 的软焊接不在 v1）
+    /// - "revolute"：转动铰（门/轮/摆；限位弧度，马达 弧度/秒）
+    /// - "prismatic"：滑动导轨（活塞/电梯；`axis` 缺省 (1,0)，限位米）
+    /// - "rope"：绳索（`max_distance` 必填；只拉不推，长度上限）
+    /// ⚠️ debug：`DebugDraw(joints=True)` 后 rapier 自绘关节线
     #[pymethod]
     fn create_joint(&self, args: CreateJointArgs, vm: &VirtualMachine) -> PyResult<u64> {
         let mut w = self.inner.borrow_mut();
         let b1 = unpack_body(args.body1);
         let b2 = unpack_body(args.body2);
+        let axis = args.axis.unwrap_or(SfFPoint(1.0, 0.0));
+        let axis: Vector = [axis.0, axis.1].into();
+        // 各 kind 先造 builder，再统一转 GenericJoint 挂限位/马达
+        let mut generic: rapier_starfish_debug::dim2::prelude::GenericJoint;
+        let main_axis: rapier_starfish_debug::dim2::prelude::JointAxis;
         match args.kind.as_str() {
             "spring" => {
                 let (Some(rest), Some(k), Some(d)) =
@@ -754,12 +1953,61 @@ impl PyPhysicsWorld {
                 if args.contacts_enabled.unwrap_or(false) {
                     j = j.contacts_enabled(true);
                 }
-                Ok(pack_joint(w.get().insert_impulse_joint(b1, b2, j)))
+                return Ok(pack_joint(w.get().insert_impulse_joint(b1, b2, j)));
             }
-            other => Err(vm.new_value_error(format!(
-                "kind 须为 'spring'（其余关节族待接口扫描批次），实际 {other:?}"
-            ))),
+            "fixed" => {
+                generic = SfFixedJointBuilder::new().into();
+                main_axis = rapier_starfish_debug::dim2::prelude::JointAxis::AngX;
+            }
+            "revolute" => {
+                generic = SfRevoluteJointBuilder::new().into();
+                main_axis = rapier_starfish_debug::dim2::prelude::JointAxis::AngX;
+            }
+            "prismatic" => {
+                generic = SfPrismaticJointBuilder::new(axis).into();
+                main_axis = rapier_starfish_debug::dim2::prelude::JointAxis::LinX;
+            }
+            "rope" => {
+                let Some(max) = args.max_distance else {
+                    return Err(vm.new_value_error("rope 须给 max_distance（最大长度，米）"));
+                };
+                generic = SfRopeJointBuilder::new(max.into_float() as f32).into();
+                main_axis = rapier_starfish_debug::dim2::prelude::JointAxis::LinX;
+            }
+            other => {
+                return Err(vm.new_value_error(format!(
+                    "kind 须为 'spring' / 'fixed' / 'revolute' / 'prismatic' / 'rope'，实际 {other:?}"
+                )))
+            }
         }
+        // 锚点 / 接触开关统一在 GenericJoint 上设（各 builder 的链式位等价）
+        if let Some(a) = args.anchor1 {
+            generic.set_local_anchor1([a.0, a.1].into());
+        }
+        if let Some(a) = args.anchor2 {
+            generic.set_local_anchor2([a.0, a.1].into());
+        }
+        generic.set_contacts_enabled(args.contacts_enabled.unwrap_or(false));
+        if let Some(l) = args.limits {
+            generic.set_limits(main_axis, [l.0, l.1]);
+        }
+        if let Some(v) = args.motor_velocity {
+            let axis_m = main_axis;
+            generic.set_motor_model(
+                axis_m,
+                rapier_starfish_debug::dim2::prelude::MotorModel::ForceBased,
+            );
+            generic.set_motor_velocity(
+                axis_m,
+                v.into_float() as f32,
+                args.motor_factor.map(|f| f.into_float() as f32).unwrap_or(1.0),
+            );
+            generic.set_motor_max_force(
+                axis_m,
+                args.motor_max_force.map(|f| f.into_float() as f32).unwrap_or(1000.0),
+            );
+        }
+        Ok(pack_joint(w.get().insert_impulse_joint(b1, b2, generic)))
     }
 
     /// remove_joint(handle) -> bool：脉冲关节移除（无效句柄 False）
@@ -767,6 +2015,326 @@ impl PyPhysicsWorld {
     fn remove_joint(&self, handle: u64) -> bool {
         let mut w = self.inner.borrow_mut();
         w.get().remove_impulse_joint(unpack_joint(handle)).is_some()
+    }
+
+    // ── 关节运行时改参（限位 / 马达 / 开关——不重建关节）────────────
+
+    /// joint_bodies(handle) -> (body1, body2)：关节两端刚体句柄
+    #[pymethod]
+    fn joint_bodies(&self, handle: u64, vm: &VirtualMachine) -> PyResult<(u64, u64)> {
+        let w = self.inner.borrow();
+        let j = w
+            .get_ref()
+            .impulse_joints
+            .get(unpack_joint(handle))
+            .ok_or_else(|| vm.new_value_error("关节句柄无效"))?;
+        Ok((pack_body(j.body1()), pack_body(j.body2())))
+    }
+
+    /// joint_limits(handle, axis) -> (lo, hi) | None：读该轴当前限位
+    /// （axis = "lin_x" / "lin_y" / "ang_x"）
+    #[pymethod]
+    fn joint_limits(
+        &self,
+        handle: u64,
+        axis: String,
+        vm: &VirtualMachine,
+    ) -> PyResult<Option<(f32, f32)>> {
+        let a = joint_axis_2d(&axis, vm)?;
+        let w = self.inner.borrow();
+        let j = w
+            .get_ref()
+            .impulse_joints
+            .get(unpack_joint(handle))
+            .ok_or_else(|| vm.new_value_error("关节句柄无效"))?;
+        Ok(j.data.limits(a).map(|l| (l.min, l.max)))
+    }
+
+    /// set_joint_limits(handle, axis, lo, hi)：**运行时改限位**（门被卡住
+    /// 后松限位、电梯行程切换——不用重建关节）
+    #[pymethod]
+    fn set_joint_limits(
+        &self,
+        handle: u64,
+        axis: String,
+        lo: ArgIntoFloat,
+        hi: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let a = joint_axis_2d(&axis, vm)?;
+        let mut w = self.inner.borrow_mut();
+        let j = w
+            .get()
+            .impulse_joints
+            .get_mut(unpack_joint(handle), true)
+            .ok_or_else(|| vm.new_value_error("关节句柄无效"))?;
+        j.data.set_limits(a, [lo.into_float() as f32, hi.into_float() as f32]);
+        Ok(())
+    }
+
+    /// joint_motor(handle, axis) -> (target_vel, target_pos, max_force) | None：
+    /// 读该轴马达参数（未装马达返回 None）
+    #[pymethod]
+    fn joint_motor(
+        &self,
+        handle: u64,
+        axis: String,
+        vm: &VirtualMachine,
+    ) -> PyResult<Option<(f32, f32, f32)>> {
+        let a = joint_axis_2d(&axis, vm)?;
+        let w = self.inner.borrow();
+        let j = w
+            .get_ref()
+            .impulse_joints
+            .get(unpack_joint(handle))
+            .ok_or_else(|| vm.new_value_error("关节句柄无效"))?;
+        Ok(j.data
+            .motor(a)
+            .map(|m| (m.target_vel, m.target_pos, m.max_force)))
+    }
+
+    /// set_joint_motor(handle, axis, target_vel=None, target_pos=None,
+    ///                 max_force=None)：**运行时改马达**（速度模式给
+    /// target_vel；位置伺服给 target_pos + 刚度/阻尼由 `stiffness` /
+    /// `damping` 给）。缺省 = 该位不动（真可选，可只传前几个）
+    #[pymethod]
+    fn set_joint_motor(
+        &self,
+        handle: u64,
+        axis: String,
+        target_vel: OptionalOption<ArgIntoFloat>,
+        target_pos: OptionalOption<ArgIntoFloat>,
+        max_force: OptionalOption<ArgIntoFloat>,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let a = joint_axis_2d(&axis, vm)?;
+        let mut w = self.inner.borrow_mut();
+        let j = w
+            .get()
+            .impulse_joints
+            .get_mut(unpack_joint(handle), true)
+            .ok_or_else(|| vm.new_value_error("关节句柄无效"))?;
+        // 没装过马达的先按力模式装上（否则 set_motor_* 不生效）
+        if j.data.motor_model(a).is_none() {
+            j.data
+                .set_motor_model(a, rapier_starfish_debug::dim2::prelude::MotorModel::ForceBased);
+        }
+        if let Some(v) = target_vel.flatten() {
+            j.data.set_motor_velocity(a, v.into_float() as f32, 1.0);
+        }
+        if let Some(p) = target_pos.flatten() {
+            // 位置伺服（刚度 1e4 / 阻尼 1e2 = rapier 官方示例量级）
+            j.data.set_motor_position(a, p.into_float() as f32, 1.0e4, 1.0e2);
+        }
+        if let Some(f) = max_force.flatten() {
+            j.data.set_motor_max_force(a, f.into_float() as f32);
+        }
+        Ok(())
+    }
+
+    /// set_joint_motor_model(handle, axis, model)：马达模型——
+    /// "force"（力模式，缺省）/ "acceleration"（加速度模式，质量无关）
+    #[pymethod]
+    fn set_joint_motor_model(
+        &self,
+        handle: u64,
+        axis: String,
+        model: String,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        use rapier_starfish_debug::dim2::prelude::MotorModel as M;
+        let a = joint_axis_2d(&axis, vm)?;
+        let m = match model.as_str() {
+            "force" => M::ForceBased,
+            "acceleration" => M::AccelerationBased,
+            other => {
+                return Err(vm.new_value_error(format!(
+                    "model 须为 'force' / 'acceleration'，实际 {other:?}"
+                )))
+            }
+        };
+        let mut w = self.inner.borrow_mut();
+        let j = w
+            .get()
+            .impulse_joints
+            .get_mut(unpack_joint(handle), true)
+            .ok_or_else(|| vm.new_value_error("关节句柄无效"))?;
+        j.data.set_motor_model(a, m);
+        Ok(())
+    }
+
+    /// set_joint_enabled(handle, enabled)：临时禁用/启用关节（不断开，
+    /// 保留锚点与参数——"挂起抓取"这类开关）
+    #[pymethod]
+    fn set_joint_enabled(&self, handle: u64, enabled: bool, vm: &VirtualMachine) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let j = w
+            .get()
+            .impulse_joints
+            .get_mut(unpack_joint(handle), true)
+            .ok_or_else(|| vm.new_value_error("关节句柄无效"))?;
+        j.data.set_enabled(enabled);
+        Ok(())
+    }
+
+    /// is_joint_enabled(handle) -> bool
+    #[pymethod]
+    fn is_joint_enabled(&self, handle: u64, vm: &VirtualMachine) -> PyResult<bool> {
+        let w = self.inner.borrow();
+        Ok(w
+            .get_ref()
+            .impulse_joints
+            .get(unpack_joint(handle))
+            .ok_or_else(|| vm.new_value_error("关节句柄无效"))?
+            .data
+            .is_enabled())
+    }
+
+    /// num_joints() / num_multibody_joints()：当前关节数（脉冲关节 / 多体
+    /// 关节分开数）
+    #[pymethod]
+    fn num_joints(&self) -> usize {
+        self.inner.borrow().get_ref().impulse_joints.len()
+    }
+
+    /// num_multibody_joints() -> int
+    #[pymethod]
+    fn num_multibody_joints(&self) -> usize {
+        self.inner.borrow().get_ref().multibody_joints.iter().count()
+    }
+
+    // ── 多体链（multibody joint）：关节按树串联，逆运动学的前提 ──────
+
+    /// create_multibody_joint(kind, body1, body2, anchor1=, anchor2=)
+    /// -> handle：多体关节（kind = "revolute" 转动铰 / "fixed" 焊接）。
+    /// body1 是父、body2 是子；链根须挂在 fixed 刚体上。成环返回
+    /// ValueError（rapier 拒绝非法运动链）。
+    #[pymethod]
+    fn create_multibody_joint(
+        &self,
+        args: CreateMultibodyJointArgs,
+        vm: &VirtualMachine,
+    ) -> PyResult<u64> {
+        let mut w = self.inner.borrow_mut();
+        let b1 = unpack_body(args.body1);
+        let b2 = unpack_body(args.body2);
+        let axis = args.axis.unwrap_or(SfFPoint(1.0, 0.0));
+        let axis: Vector = [axis.0, axis.1].into();
+        let mut j: rapier_starfish_debug::dim2::prelude::GenericJoint = match args.kind.as_str() {
+            "revolute" => SfRevoluteJointBuilder::new().into(),
+            "prismatic" => SfPrismaticJointBuilder::new(axis).into(),
+            "fixed" => SfFixedJointBuilder::new().into(),
+            other => {
+                return Err(vm.new_value_error(format!(
+                    "kind 须为 'revolute' / 'prismatic' / 'fixed'，实际 {other:?}"
+                )))
+            }
+        };
+        if let Some(a) = args.anchor1 {
+            j.set_local_anchor1([a.0, a.1].into());
+        }
+        if let Some(a) = args.anchor2 {
+            j.set_local_anchor2([a.0, a.1].into());
+        }
+        j.set_contacts_enabled(args.contacts_enabled.unwrap_or(false));
+        // 限位 / 马达挂在关节的自由轴上（revolute = 转角，prismatic = 位移）
+        let main_axis = if args.kind == "prismatic" {
+            rapier_starfish_debug::dim2::prelude::JointAxis::LinX
+        } else {
+            rapier_starfish_debug::dim2::prelude::JointAxis::AngX
+        };
+        if let Some(l) = args.limits {
+            j.set_limits(main_axis, [l.0, l.1]);
+        }
+        if let Some(v) = args.motor_velocity {
+            j.set_motor_model(
+                main_axis,
+                rapier_starfish_debug::dim2::prelude::MotorModel::ForceBased,
+            );
+            j.set_motor_velocity(
+                main_axis,
+                v.into_float() as f32,
+                args.motor_factor.map(|f| f.into_float() as f32).unwrap_or(1.0),
+            );
+            j.set_motor_max_force(
+                main_axis,
+                args.motor_max_force.map(|f| f.into_float() as f32).unwrap_or(1000.0),
+            );
+        }
+        let h = w
+            .get()
+            .insert_multibody_joint(b1, b2, j)
+            .ok_or_else(|| vm.new_value_error("多体链非法（成环或父体已在别的链上）"))?;
+        Ok(pack_multibody_joint(h))
+    }
+
+    /// remove_multibody_joint(handle)：多体关节移除
+    #[pymethod]
+    fn remove_multibody_joint(&self, handle: u64) {
+        self.inner
+            .borrow_mut()
+            .get()
+            .remove_multibody_joint(unpack_multibody_joint(handle));
+    }
+
+    /// solve_ik(body, target, angle=None, max_iters=10, damping=1.0, offset=None)
+    /// ——雅可比逆运动学：把 body 所在链的该节位姿推向 target（米）。
+    /// `angle` 缺省沿用该节当前朝向（只追位置）；`offset` 给出该节自系下
+    /// 要落到 target 的局部点（缺省刚体原点，机械臂给指尖 `(半长, 0)`）。
+    /// 位移当场应用并同步回刚体（`translation` / `rotation` 立刻可读），
+    /// 无需等下一帧步进。
+    #[pymethod]
+    fn solve_ik(&self, args: SolveIkArgs, vm: &VirtualMachine) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let world = w.get();
+        let body = unpack_body(args.body);
+        // (多体索引, 链内节号)——MultibodyLinkId 是 Copy，先拷出来再取可变借用
+        let Some(link_id) = world.multibody_joints.rigid_body_link(body).copied() else {
+            return Err(vm.new_value_error("该刚体不在任何多体链上（先 create_multibody_joint 串联）"));
+        };
+        // 取链：世界与 bodies 是两个字段，分开借用不冲突
+        let bodies = &world.bodies;
+        let Some(mb) = world.multibody_joints.get_multibody_mut(link_id.multibody) else {
+            return Err(vm.new_value_error("多体链索引失效"));
+        };
+        // 目标朝向：未给则保持该节当前朝向（纯位置追踪）
+        let target_world = Vector::new(args.target.0 as f32, args.target.1 as f32);
+        let offset = args.offset.map_or(Vector::new(0.0, 0.0), |o| Vector::new(o.0 as f32, o.1 as f32));
+        let fixed_angle = args.angle.map(|a| a.into_float() as f32);
+        let options = SfInverseKinematicsOption {
+            max_iters: args.max_iters.unwrap_or(10) as usize,
+            damping: args.damping.map(|d| d.into_float() as f32).unwrap_or(1.0),
+            // 不给 angle 就只解位置：带上朝向约束会把"够不到的目标"锁死
+            // 在当前朝向（3 个约束挤 2 个自由度，DLS 只能原地卡住）
+            constrained_axes: if fixed_angle.is_some() {
+                SfJointAxesMask::all()
+            } else {
+                SfJointAxesMask::LIN_X | SfJointAxesMask::LIN_Y
+            },
+            ..Default::default()
+        };
+        // 带 offset 时解两遍：第一遍按当前朝向反推刚体原点，第二遍用解出
+        // 的朝向修正（否则指尖会偏移 ≈ |offset|·Δ角）
+        for _ in 0..if offset.x == 0.0 && offset.y == 0.0 { 1 } else { 2 } {
+            let cur = mb
+                .link(link_id.id)
+                .map(|l| l.local_to_world().rotation.angle())
+                .unwrap_or(0.0);
+            let angle = fixed_angle.unwrap_or(cur);
+            let (s, c) = angle.sin_cos();
+            let (ox, oy) = (offset.x * c - offset.y * s, offset.x * s + offset.y * c);
+            let target_pose = SfPose::new(Vector::new(target_world.x - ox, target_world.y - oy), angle);
+            // 位移每帧重算（inverse_kinematics 覆写该向量，不累加）
+            let mut disp = SfDVector::zeros(mb.ndofs());
+            mb.inverse_kinematics(bodies, link_id.id, &options, &target_pose, |_| true, &mut disp);
+            mb.apply_displacements(disp.as_slice());
+            mb.forward_kinematics(bodies, true);
+        }
+        if args.damp_velocity.unwrap_or(true) {
+            mb.generalized_velocity_mut().fill(0.0);
+        }
+        mb.update_rigid_bodies(&mut world.bodies, false);
+        Ok(())
     }
 
     /// drain_events() -> [(kind, collider_handle1, collider_handle2), ...]：
@@ -854,15 +2422,123 @@ impl PyPhysicsWorld {
         &self,
         origin: SfFPoint,
         dir: SfFPoint,
-        max_toi: Option<ArgIntoFloat>,
+        max_toi: OptionalOption<ArgIntoFloat>,
         vm: &VirtualMachine,
     ) -> PyResult<Option<(u64, f64)>> {
         let w = self.inner.borrow();
         let ray = SfRay::new([origin.0, origin.1].into(), [dir.0, dir.1].into());
-        let max = max_toi.map(|m| m.into_float() as f32).unwrap_or(100.0);
+        let max = max_toi.flatten().map(|m| m.into_float() as f32).unwrap_or(100.0);
         Ok(w.get_ref()
             .cast_ray(&ray, max, true, QueryFilter::default())
             .map(|(ch, toi)| (pack_collider(ch), toi as f64)))
+    }
+
+    /// cast_ray_filtered(origin, dir, max_toi=None, filter="default") ->
+    /// None | (handle, 距离)：带过滤的射线——filter 收 "default" /
+    /// "only_fixed" / "exclude_dynamic" / "only_dynamic" / "exclude_sensors"
+    /// （相机避障只撞静态 = only_fixed，触发器不挡射线 = exclude_sensors）
+    #[pymethod]
+    fn cast_ray_filtered(
+        &self,
+        origin: SfFPoint,
+        dir: SfFPoint,
+        max_toi: OptionalOption<ArgIntoFloat>,
+        filter: String,
+        vm: &VirtualMachine,
+    ) -> PyResult<Option<(u64, f64)>> {
+        let f = match filter.as_str() {
+            "default" => QueryFilter::default(),
+            "only_fixed" => QueryFilter::only_fixed(),
+            "exclude_dynamic" => QueryFilter::exclude_dynamic(),
+            "only_dynamic" => QueryFilter::only_dynamic(),
+            "exclude_sensors" => QueryFilter::default().exclude_sensors(),
+            other => {
+                return Err(vm.new_value_error(format!(
+                    "filter 未识别：{other:?}（default/only_fixed/exclude_dynamic/only_dynamic/exclude_sensors）"
+                )));
+            }
+        };
+        let w = self.inner.borrow();
+        let ray = SfRay::new([origin.0, origin.1].into(), [dir.0, dir.1].into());
+        let max = max_toi.flatten().map(|m| m.into_float() as f32).unwrap_or(100.0);
+        Ok(w.get_ref()
+            .cast_ray(&ray, max, true, f)
+            .map(|(ch, toi)| (pack_collider(ch), toi as f64)))
+    }
+
+    /// set_voxel(collider, i, j, add)：体素形状**原位编辑**（ground dig /
+    /// 建造——collider 的 modified 脏标记自动生效，下一步 step 即刷新
+    /// broadphase/narrowphase）。add = 填充(True)/移除(False)；
+    /// 非体素形状（kind="voxels"）报错
+    #[pymethod]
+    fn set_voxel(
+        &self,
+        collider: u64,
+        i: i64,
+        j: i64,
+        add: bool,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let co = w
+            .get()
+            .colliders
+            .get_mut(unpack_collider(collider))
+            .ok_or_else(|| vm.new_value_error("set_voxel: collider 不存在"))?;
+        match co.shape_mut().as_voxels_mut() {
+            Some(v) => {
+                v.set_voxel(SfIVector2::new(i as i32, j as i32), add);
+                Ok(())
+            }
+            None => Err(vm.new_value_error("set_voxel: collider 非体素形状（kind=\"voxels\"）")),
+        }
+    }
+
+    /// cast_ray_voxel(origin, dir, max_toi=None) -> None | (collider, toi,
+    /// normal, voxel_key, voxel_center)：**体素专用射线**（ground dig 准星
+    /// ——只认体素形状，命中即映射到具体格 + 世界系格中心；普通
+    /// cast_ray 只会给你 collider，挖哪一格要自己算）
+    #[pymethod]
+    fn cast_ray_voxel(
+        &self,
+        origin: SfFPoint,
+        dir: SfFPoint,
+        max_toi: OptionalOption<ArgIntoFloat>,
+        vm: &VirtualMachine,
+    ) -> PyResult<Option<(u64, f64, (f64, f64), (i64, i64), (f64, f64))>> {
+        let w = self.inner.borrow();
+        let ray = SfRay::new([origin.0, origin.1].into(), [dir.0, dir.1].into());
+        let max = max_toi.flatten().map(|m| m.into_float() as f32).unwrap_or(100.0);
+        let filter = QueryFilter {
+            predicate: Some(&|_, co: &SfCollider2| co.shape().as_voxels().is_some()),
+            ..Default::default()
+        };
+        let q = w.get_ref().broad_phase.as_query_pipeline(
+            w.get_ref().narrow_phase.query_dispatcher(),
+            &w.get_ref().bodies,
+            &w.get_ref().colliders,
+            filter,
+        );
+        if let Some((ch, hit)) = q.cast_ray_and_get_normal(&ray, max, true) {
+            let co = &w.get_ref().colliders[ch];
+            if let Some(v) = co.shape().as_voxels() {
+                // 与 3D 同款：voxel 标识取 hit.subshape（flat_id），
+                // hit.feature 只是该格 AABB 的面 id
+                if let Some(key) = v.voxel_at_flat_id(hit.subshape as u32) {
+                    let pos = co.position();
+                    let center = pos.rotation * v.voxel_center(key) + pos.translation;
+                    let n = hit.normal;
+                    return Ok(Some((
+                        pack_collider(ch),
+                        hit.time_of_impact as f64,
+                        (n.x as f64, n.y as f64),
+                        (key.x as i64, key.y as i64),
+                        (center.x as f64, center.y as f64),
+                    )));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// intersection_pair(h1, h2) -> bool：两碰撞体当前是否相交
@@ -872,6 +2548,680 @@ impl PyPhysicsWorld {
         Ok(w.get_ref()
             .intersection_pair(unpack_collider(h1), unpack_collider(h2))
             .is_some())
+    }
+
+    // ── 碰撞体运行时读写 ──────────────────────────────────────────
+
+    /// set_collider_friction(handle, coefficient)：改摩擦系数（冰面/粘地）
+    #[pymethod]
+    fn set_collider_friction(
+        &self,
+        handle: u64,
+        coefficient: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .colliders
+            .get_mut(unpack_collider(handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .set_friction(coefficient.into_float() as f32);
+        Ok(())
+    }
+
+    /// set_collider_restitution(handle, coefficient)：改弹性（0 = 不弹，
+    /// 1 = 完全弹性）
+    #[pymethod]
+    fn set_collider_restitution(
+        &self,
+        handle: u64,
+        coefficient: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .colliders
+            .get_mut(unpack_collider(handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .set_restitution(coefficient.into_float() as f32);
+        Ok(())
+    }
+
+    /// set_collider_density(handle, density)：改密度（质量随体积重算）
+    #[pymethod]
+    fn set_collider_density(
+        &self,
+        handle: u64,
+        density: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .colliders
+            .get_mut(unpack_collider(handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .set_density(density.into_float() as f32);
+        Ok(())
+    }
+
+    /// set_collider_sensor(handle, sensor)：运行时切传感器
+    /// （拾取判定区临时启用/关闭）
+    #[pymethod]
+    fn set_collider_sensor(
+        &self,
+        handle: u64,
+        sensor: bool,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .colliders
+            .get_mut(unpack_collider(handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .set_sensor(sensor);
+        Ok(())
+    }
+
+    /// is_sensor(collider_handle) -> bool
+    #[pymethod]
+    fn is_sensor(&self, collider_handle: u64, vm: &VirtualMachine) -> PyResult<bool> {
+        let w = self.inner.borrow();
+        Ok(w.get_ref()
+            .colliders
+            .get(unpack_collider(collider_handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .is_sensor())
+    }
+
+    /// collider_translation(collider_handle) -> (x, y)：碰撞体世界位置
+    /// （挂在刚体上时 = 刚体位姿 ⊕ 局部偏移）
+    #[pymethod]
+    fn collider_translation(&self, collider_handle: u64, vm: &VirtualMachine) -> PyResult<(f32, f32)> {
+        let w = self.inner.borrow();
+        let t = w
+            .get_ref()
+            .colliders
+            .get(unpack_collider(collider_handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .translation();
+        Ok((t.x, t.y))
+    }
+
+    /// collider_aabb(collider_handle) -> (minx, miny, maxx, maxy)：世界系包围盒
+    /// （视野剔除/范围技判定）
+    #[pymethod]
+    fn collider_aabb(
+        &self,
+        collider_handle: u64,
+        vm: &VirtualMachine,
+    ) -> PyResult<(f32, f32, f32, f32)> {
+        let w = self.inner.borrow();
+        let aabb = w
+            .get_ref()
+            .colliders
+            .get(unpack_collider(collider_handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .compute_aabb();
+        Ok((aabb.mins.x, aabb.mins.y, aabb.maxs.x, aabb.maxs.y))
+    }
+
+    /// collider_body(collider_handle) -> body_handle | None：反查所属刚体
+    /// （事件里的碰撞体 → 是哪个物体）
+    #[pymethod]
+    fn collider_body(&self, collider_handle: u64, vm: &VirtualMachine) -> PyResult<Option<u64>> {
+        let w = self.inner.borrow();
+        Ok(w.get_ref()
+            .colliders
+            .get(unpack_collider(collider_handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .parent()
+            .map(pack_body))
+    }
+
+    /// collider_rotation(collider_handle) -> float：碰撞体世界转角（弧度；
+    /// 挂在刚体上 = 刚体转角 ⊕ 局部转角）
+    #[pymethod]
+    fn collider_rotation(&self, collider_handle: u64, vm: &VirtualMachine) -> PyResult<f32> {
+        let w = self.inner.borrow();
+        Ok(w
+            .get_ref()
+            .colliders
+            .get(unpack_collider(collider_handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .rotation()
+            .angle())
+    }
+
+    /// set_collider_translation(collider_handle, (x, y))：**只挪碰撞体**
+    /// （刚体不动）——脚底碰撞盒微调、复合形状摆位
+    #[pymethod]
+    fn set_collider_translation(
+        &self,
+        collider_handle: u64,
+        translation: SfFPoint,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .colliders
+            .get_mut(unpack_collider(collider_handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .set_translation(Vector::new(translation.0, translation.1));
+        Ok(())
+    }
+
+    /// set_collider_rotation(collider_handle, angle)：只转碰撞体（局部角）
+    #[pymethod]
+    fn set_collider_rotation(
+        &self,
+        collider_handle: u64,
+        angle: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .colliders
+            .get_mut(unpack_collider(collider_handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .set_rotation(rapier_starfish_debug::dim2::prelude::Rotation::new(angle.into_float() as f32));
+        Ok(())
+    }
+
+    /// set_collider_shape(collider_handle, builder)：**换形状但保留句柄**
+    /// （剑挥到一半变盾、可变形的怪——builder 不消费，可复用）。
+    /// 质量属性随之刷新；碰撞体在刚体上的局部位姿保持
+    #[pymethod]
+    fn set_collider_shape(
+        &self,
+        collider_handle: u64,
+        builder: PyRef<PyColliderBuilder>,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let probe = {
+            let b = builder.builder.borrow();
+            b.as_ref()
+                .ok_or_else(|| vm.new_value_error("ColliderBuilder 已被消费"))?
+                .build()
+        };
+        let shared = probe.shared_shape().clone();
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .colliders
+            .get_mut(unpack_collider(collider_handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?
+            .set_shape(shared);
+        Ok(())
+    }
+
+    // ── 查询面（rapier QueryPipeline：射线 / 形状扫掠 / 点投影 / 接触流形）──
+    /// cast_ray_and_get_normal(origin, dir, max_toi) -> None | (handle, 距离,
+    /// 法线x, 法线y)：带表面法线的射线查询（墙面贴附/反弹方向）
+    #[pymethod]
+    fn cast_ray_and_get_normal(
+        &self,
+        origin: SfFPoint,
+        dir: SfFPoint,
+        max_toi: OptionalOption<ArgIntoFloat>,
+        vm: &VirtualMachine,
+    ) -> PyResult<Option<(u64, f64, f32, f32)>> {
+        let w = self.inner.borrow();
+        let ray = SfRay::new([origin.0, origin.1].into(), [dir.0, dir.1].into());
+        let max = max_toi.flatten().map(|m| m.into_float() as f32).unwrap_or(100.0);
+        Ok(w.get_ref()
+            .cast_ray_and_get_normal(&ray, max, true, QueryFilter::default())
+            .map(|(ch, hit)| (pack_collider(ch), hit.time_of_impact as f64, hit.normal.x, hit.normal.y)))
+    }
+
+    /// cast_shape(pos, vel, shape, angle=0, max_toi=1.0) -> None | (handle,
+    /// 距离, 法线x, 法线y)：形状扫掠（子弹/角色胶囊的贴地判定——比射线
+    /// 粗，但不会从细缝漏过）。`shape` 直接给一个 ColliderBuilder（形状
+    /// 参数同 insert；builder 不被消费，可重复用）
+    #[pymethod]
+    fn cast_shape(
+        &self,
+        pos: SfFPoint,
+        vel: SfFPoint,
+        shape: PyRef<PyColliderBuilder>,
+        angle: OptionalOption<ArgIntoFloat>,
+        max_toi: OptionalOption<ArgIntoFloat>,
+        vm: &VirtualMachine,
+    ) -> PyResult<Option<(u64, f64, f32, f32)>> {
+        // builder 不消费：就地造一个临时 Collider 只为取形状（SharedShape 可克隆）
+        let probe = {
+            let b = shape.builder.borrow();
+            b.as_ref()
+                .ok_or_else(|| vm.new_value_error("ColliderBuilder 已被消费"))?
+                .build()
+        };
+        let shared = probe.shared_shape().clone();
+        let w = self.inner.borrow();
+        let pose = SfPose::new(
+            Vector::new(pos.0, pos.1),
+            angle.flatten().map(|a| a.into_float() as f32).unwrap_or(0.0),
+        );
+        let options = rapier_starfish_debug::dim2::prelude::ShapeCastOptions {
+            max_time_of_impact: max_toi.flatten().map(|m| m.into_float() as f32).unwrap_or(1.0),
+            ..Default::default()
+        };
+        Ok(w.get_ref()
+            .cast_shape(&pose, Vector::new(vel.0, vel.1), &*shared, options, QueryFilter::default())
+            .map(|(ch, hit)| {
+                (
+                    pack_collider(ch),
+                    hit.time_of_impact as f64,
+                    hit.normal1.x,
+                    hit.normal1.y,
+                )
+            }))
+    }
+
+    /// project_point(point, max_dist) -> None | (handle, x, y, inside)：
+    /// 最近点投影（寻路/贴墙/最近敌人）
+    #[pymethod]
+    fn project_point(
+        &self,
+        point: SfFPoint,
+        max_dist: OptionalOption<ArgIntoFloat>,
+        vm: &VirtualMachine,
+    ) -> PyResult<Option<(u64, f32, f32, bool)>> {
+        let w = self.inner.borrow();
+        let max = max_dist.flatten().map(|m| m.into_float() as f32).unwrap_or(f32::MAX);
+        Ok(w.get_ref()
+            .project_point(Vector::new(point.0, point.1), max, true, QueryFilter::default())
+            .map(|(ch, proj)| (pack_collider(ch), proj.point.x, proj.point.y, proj.is_inside)))
+    }
+
+    /// intersect_point(point) -> [collider_handle, ...]：包含该点的所有碰撞体
+    /// （点选/多层命中）
+    #[pymethod]
+    fn intersect_point(&self, point: SfFPoint, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+        let w = self.inner.borrow();
+        let hits: Vec<PyObjectRef> = w
+            .get_ref()
+            .intersect_point(Vector::new(point.0, point.1), QueryFilter::default())
+            .map(|(ch, _)| vm.ctx.new_int(pack_collider(ch) as i64).into())
+            .collect();
+        Ok(vm.ctx.new_list(hits).into())
+    }
+
+    /// contact_pair(h1, h2) -> [(px, py, nx, ny, 深度), ...]：两碰撞体的接触
+    /// 流形（世界系接触点 + 法线 + 穿透深度；斜坡法线/踩点位置都在这儿）。
+    /// 未接触返回空表
+    #[pymethod]
+    fn contact_pair(&self, h1: u64, h2: u64, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+        let w = self.inner.borrow();
+        let Some(pair) = w
+            .get_ref()
+            .contact_pair(unpack_collider(h1), unpack_collider(h2))
+        else {
+            return Ok(vm.ctx.new_list(Vec::new()).into());
+        };
+        let c1 = unpack_collider(h1);
+        let pos1 = w
+            .get_ref()
+            .colliders
+            .get(c1)
+            .map(|c| *c.position())
+            .unwrap_or_default();
+        let mut pts: Vec<PyObjectRef> = Vec::new();
+        for m in pair.manifolds() {
+            let n = m.data.normal;
+            for p in m.points.iter() {
+                let w1 = pos1 * p.local_p1;
+                let obj: PyObjectRef = vm
+                    .new_tuple((w1.x, w1.y, n.x, n.y, -p.dist))
+                    .into();
+                pts.push(obj);
+            }
+        }
+        Ok(vm.ctx.new_list(pts).into())
+    }
+
+    /// contact_pairs() -> [(h1, h2, [(px, py, nx, ny, 深度), ...]), ...]：
+    /// **当前所有接触对**（全局受力统计 / 落脚点扫描 / 接触音效批处理）。
+    /// 只含有实际接触点的对；传感器对也在内（`is_sensor` 自筛）
+    #[pymethod]
+    fn contact_pairs(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+        let w = self.inner.borrow();
+        let colliders = &w.get_ref().colliders;
+        let mut out: Vec<PyObjectRef> = Vec::new();
+        for pair in w.get_ref().contact_pairs() {
+            if pair.manifolds().is_empty() {
+                continue;
+            }
+            let (h1, h2) = (pair.collider1, pair.collider2);
+            let pos1 = colliders.get(h1).map(|c| *c.position()).unwrap_or_default();
+            let mut pts: Vec<PyObjectRef> = Vec::new();
+            for m in pair.manifolds() {
+                let n = m.data.normal;
+                for p in m.points.iter() {
+                    let wp = pos1 * p.local_p1;
+                    pts.push(vm.new_tuple((wp.x, wp.y, n.x, n.y, -p.dist)).into());
+                }
+            }
+            out.push(
+                vm.new_tuple((pack_collider(h1), pack_collider(h2), vm.ctx.new_list(pts)))
+                    .into(),
+            );
+        }
+        Ok(vm.ctx.new_list(out).into())
+    }
+
+    /// contact_pairs_with(collider_handle) -> 同 contact_pairs 但只含该碰撞体
+    /// 参与的对（脚下踩着什么 / 手上抓着什么）
+    #[pymethod]
+    fn contact_pairs_with(&self, collider_handle: u64, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+        let w = self.inner.borrow();
+        let colliders = &w.get_ref().colliders;
+        let target = unpack_collider(collider_handle);
+        let mut out: Vec<PyObjectRef> = Vec::new();
+        for pair in w.get_ref().contact_pairs() {
+            let (h1, h2) = (pair.collider1, pair.collider2);
+            if h1 != target && h2 != target {
+                continue;
+            }
+            if pair.manifolds().is_empty() {
+                continue;
+            }
+            let pos1 = colliders.get(h1).map(|c| *c.position()).unwrap_or_default();
+            let mut pts: Vec<PyObjectRef> = Vec::new();
+            for m in pair.manifolds() {
+                let n = m.data.normal;
+                for p in m.points.iter() {
+                    let wp = pos1 * p.local_p1;
+                    pts.push(vm.new_tuple((wp.x, wp.y, n.x, n.y, -p.dist)).into());
+                }
+            }
+            out.push(
+                vm.new_tuple((pack_collider(h1), pack_collider(h2), vm.ctx.new_list(pts)))
+                    .into(),
+            );
+        }
+        Ok(vm.ctx.new_list(out).into())
+    }
+
+    /// intersect_shape(pos, shape, angle=None) -> [collider_handle, ...]：
+    /// **形状重叠查询**（不用扫掠——"这一片区域站着谁"、爆炸范围判定、
+    /// 放置物是否撞墙）。`shape` 给 ColliderBuilder，不消费
+    #[pymethod]
+    fn intersect_shape(
+        &self,
+        pos: SfFPoint,
+        shape: PyRef<PyColliderBuilder>,
+        angle: OptionalOption<ArgIntoFloat>,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyObjectRef> {
+        let probe = {
+            let b = shape.builder.borrow();
+            b.as_ref()
+                .ok_or_else(|| vm.new_value_error("ColliderBuilder 已被消费"))?
+                .build()
+        };
+        let shared = probe.shared_shape().clone();
+        let w = self.inner.borrow();
+        let pose = SfPose::new(
+            Vector::new(pos.0, pos.1),
+            angle.flatten().map(|a| a.into_float() as f32).unwrap_or(0.0),
+        );
+        let hits: Vec<PyObjectRef> = w
+            .get_ref()
+            .intersect_shape(pose, &*shared, QueryFilter::default())
+            .map(|(ch, _)| vm.ctx.new_int(pack_collider(ch) as i64).into())
+            .collect();
+        Ok(vm.ctx.new_list(hits).into())
+    }
+
+    /// alpha() -> float：渲染插值系数（0..1，距上一步的进度——把位姿在
+    /// 前后两帧之间插值，60Hz 物理跑在 144Hz 屏幕上才不抖）
+    #[pymethod]
+    fn alpha(&self) -> f32 {
+        self.inner.borrow().alpha()
+    }
+
+    /// num_bodies() / num_colliders()：当前存活的刚体 / 碰撞体数
+    #[pymethod]
+    fn num_bodies(&self) -> usize {
+        self.inner.borrow().get_ref().bodies.len()
+    }
+
+    /// num_colliders() -> int
+    #[pymethod]
+    fn num_colliders(&self) -> usize {
+        self.inner.borrow().get_ref().colliders.len()
+    }
+
+    /// set_solver_iterations(n)：约束求解迭代次数（缺省 4；调高更稳更慢
+    /// ——堆叠/长链抖的时候先动这个）
+    #[pymethod]
+    fn set_solver_iterations(&self, n: u32) {
+        self.inner
+            .borrow_mut()
+            .get()
+            .integration_parameters
+            .num_solver_iterations = n as usize;
+    }
+
+    // ── 质量属性 / 刚体开关 ────────────────────────────────────────
+
+    /// center_of_mass(body) -> (x, y)：世界系质心（施力点/重心可视化；
+    /// 与 translation 不同——复合形状质心不在几何中心）
+    #[pymethod]
+    fn center_of_mass(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<(f32, f32)> {
+        let w = self.inner.borrow();
+        let c = w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?
+            .center_of_mass();
+        Ok((c.x, c.y))
+    }
+
+    /// set_additional_mass(body, mass)：改附加质量（载货/卸货、受击变重）。
+    /// rapier 无读取口——想知道总重读 `mass(body)`
+    #[pymethod]
+    fn set_additional_mass(
+        &self,
+        body_handle: u64,
+        mass: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?
+            .set_additional_mass(mass.into_float() as f32, true);
+        Ok(())
+    }
+
+    /// recompute_mass(body)：按当前全部碰撞体重新计算质量属性
+    /// （换了碰撞体形状/密度后调用；set_collider_shape 已自动刷新）
+    #[pymethod]
+    fn recompute_mass(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let inner = w.get();
+        inner
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?
+            .recompute_mass_properties_from_colliders(&inner.colliders);
+        Ok(())
+    }
+
+    /// dominance_group(body) -> int：支配组（同组大压小；-127..127）
+    #[pymethod]
+    fn dominance_group(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<i8> {
+        let w = self.inner.borrow();
+        Ok(w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?
+            .dominance_group())
+    }
+
+    /// set_dominance_group(body, group)：改支配组（玩家推得动箱子，箱子
+    /// 推不动玩家 = 组号差）
+    #[pymethod]
+    fn set_dominance_group(
+        &self,
+        body_handle: u64,
+        group: i32,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let g = group.clamp(-127, 127) as i8;
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?
+            .set_dominance_group(g);
+        Ok(())
+    }
+
+    /// set_enabled(body, enabled)：整块刚体临时失效（掉线单位/隐藏平台——
+    /// 不再参与碰撞与积分，位姿保留）
+    #[pymethod]
+    fn set_enabled(&self, body_handle: u64, enabled: bool, vm: &VirtualMachine) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        w.get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?
+            .set_enabled(enabled);
+        Ok(())
+    }
+
+    /// is_enabled(body) -> bool
+    #[pymethod]
+    fn is_enabled(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<bool> {
+        let w = self.inner.borrow();
+        Ok(w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?
+            .is_enabled())
+    }
+}
+
+/// CharacterController(offset=0.02, up=(0, 1), max_slope_climb_angle=0.785,
+///                    min_slope_slide_angle=0.523, slide=True,
+///                    snap_to_ground=None, autostep=None) 收参
+#[derive(FromArgs)]
+pub(crate) struct CharacterControllerArgs {
+    /// 皮肤厚度（米；离地判定的容差，缺省 0.02）
+    #[pyarg(any, optional)]
+    pub(crate) offset: Option<ArgIntoFloat>,
+    /// 上方向（缺省 (0, 1)）
+    #[pyarg(any, optional)]
+    pub(crate) up: Option<SfFPoint>,
+    /// 可攀爬的最大坡度（弧度；缺省 45°）
+    #[pyarg(any, optional)]
+    pub(crate) max_slope_climb_angle: Option<ArgIntoFloat>,
+    /// 开始下滑的最小坡度（弧度；缺省 30°）
+    #[pyarg(any, optional)]
+    pub(crate) min_slope_slide_angle: Option<ArgIntoFloat>,
+    /// 贴墙滑动（缺省 true——撞墙后沿墙滑而不是卡住）
+    #[pyarg(any, optional)]
+    pub(crate) slide: Option<bool>,
+    /// 下台阶吸附距离（米；缺省关闭——> 0 时下坡不会腾空）
+    #[pyarg(any, optional)]
+    pub(crate) snap_to_ground: Option<ArgIntoFloat>,
+    /// 自动上台阶 (max_height, min_width)（米；缺省关闭）
+    #[pyarg(any, optional)]
+    pub(crate) autostep: Option<SfFPoint>,
+}
+
+impl Constructor for PyCharacterController {
+    type Args = CharacterControllerArgs;
+
+    fn py_new(
+        _cls: &Py<PyType>,
+        args: Self::Args,
+        _vm: &VirtualMachine,
+    ) -> PyResult<Self> {
+        use rapier_starfish_debug::dim2::prelude::CharacterLength;
+        let mut c =
+            rapier_starfish_debug::dim2::prelude::KinematicCharacterController::default();
+        if let Some(o) = args.offset {
+            c.offset = CharacterLength::Absolute(o.into_float() as f32);
+        }
+        if let Some(u) = args.up {
+            c.up = [u.0, u.1].into();
+        }
+        if let Some(a) = args.max_slope_climb_angle {
+            c.max_slope_climb_angle = a.into_float() as f32;
+        }
+        if let Some(a) = args.min_slope_slide_angle {
+            c.min_slope_slide_angle = a.into_float() as f32;
+        }
+        if let Some(s) = args.slide {
+            c.slide = s;
+        }
+        if let Some(d) = args.snap_to_ground {
+            c.snap_to_ground = Some(CharacterLength::Absolute(d.into_float() as f32));
+        }
+        if let Some(SfFPoint(h, w)) = args.autostep {
+            c.autostep = Some(
+                rapier_starfish_debug::dim2::prelude::CharacterAutostep {
+                    max_height: CharacterLength::Absolute(h),
+                    min_width: CharacterLength::Absolute(w),
+                    include_dynamic_bodies: true,
+                },
+            );
+        }
+        Ok(Self {
+            inner: RefCell::new(c),
+        })
+    }
+}
+
+#[pyclass(with(Constructor))]
+impl PyCharacterController {
+    /// move_and_slide(world, collider_handle, (dx, dy), dt=None)
+    /// -> (applied_dx, applied_dy, grounded)：用角色碰撞体的形状做扫掠
+    /// 解算——给出**实际能走多远**（撞墙被截断、上坡贴地、下坡吸附）。
+    /// 调用方拿到位移自己写回：`set_next_kinematic_translation(pos + applied)`
+    /// 才是速度语义的移动（直接 set_translation 是瞬移，推不动别人）。
+    #[pymethod]
+    fn move_and_slide(
+        &self,
+        world: PyRef<PyPhysicsWorld>,
+        collider_handle: u64,
+        desired: SfFPoint,
+        dt: OptionalOption<ArgIntoFloat>,
+        vm: &VirtualMachine,
+    ) -> PyResult<(f32, f32, bool)> {
+        let guard = world.inner.borrow();
+        let w = guard.get_ref();
+        let co = w
+            .colliders
+            .get(unpack_collider(collider_handle))
+            .ok_or_else(|| vm.new_value_error("collider 句柄无效"))?;
+        let shape = co.shared_shape().clone();
+        let pos = *co.position();
+        let queries = w.query_pipeline();
+        let movement = self.inner.borrow().move_shape(
+            dt.flatten().map(|d| d.into_float() as f32).unwrap_or(1.0 / 60.0),
+            &queries,
+            &*shape,
+            &pos,
+            Vector::new(desired.0, desired.1),
+            |_| {},
+        );
+        Ok((
+            movement.translation.x,
+            movement.translation.y,
+            movement.grounded,
+        ))
+    }
+
+    /// set_up((x, y))：改上方向（缺省 (0, 1)——重力朝上时用）
+    #[pymethod]
+    fn set_up(&self, up: SfFPoint) {
+        self.inner.borrow_mut().up = [up.0, up.1].into();
     }
 }
 
@@ -1131,3 +3481,5 @@ fn draw_debug_generic(
     }));
     Ok(())
 }
+
+

@@ -136,6 +136,26 @@ impl TryFromObject for SfFPoint {
     }
 }
 
+/// 区间 (lo, hi)（f32 宽收——关节限位/行程范围参数）
+#[derive(Debug, Clone, Copy)]
+pub struct SfFRange(pub f32, pub f32);
+
+impl TryFromObject for SfFRange {
+    fn try_from_object(vm: &VirtualMachine, obj: PyObjectRef) -> PyResult<Self> {
+        use rustpython_vm::function::ArgIntoFloat;
+        let items: Vec<f64> = vm.extract_elements_with(&obj, |o| {
+            ArgIntoFloat::try_from_object(vm, o).map(|v| v.into_float())
+        })?;
+        if items.len() != 2 {
+            return Err(vm.new_type_error(format!(
+                "区间 (lo, hi) 长度必须为 2，实际 {} 个分量",
+                items.len()
+            )));
+        }
+        Ok(Self(items[0] as f32, items[1] as f32))
+    }
+}
+
 /// 三维向量（f32 宽收——pygame_physics 3D 类面的平移/速度/重力参数）
 #[derive(Debug, Clone, Copy)]
 pub struct SfFPoint3(pub f32, pub f32, pub f32);

@@ -41,6 +41,7 @@ pub(crate) mod scheduler;
         #[cfg(feature = "physics2d")]
         use rapier_starfish_debug::dim2::prelude::{
             ColliderBuilder as SfColliderBuilder, RigidBodyBuilder as SfRigidBodyBuilder,
+            SoftBodyBuilder as SfSoftBodyBuilder,
         };
         #[cfg(feature = "physics2d")]
         use rapier_starfish_debug::dim2::world::PhysicsWorld as SfPhysicsWorld;
@@ -717,6 +718,41 @@ pub(crate) mod scheduler;
             }
         }
 
+        /// 软体 builder（构造 kwargs 收参；insert_soft_body 一次性消费；2D）
+        #[cfg(feature = "physics2d")]
+        #[derive(PyPayload)]
+        #[pyattr]
+        #[pyclass(module = "pygame_physics", name = "SoftBodyBuilder", unhashable = true)]
+        pub(crate) struct PySoftBodyBuilder {
+            pub(crate) builder: RefCell<Option<SfSoftBodyBuilder>>,
+        }
+
+        #[cfg(feature = "physics2d")]
+        impl std::fmt::Debug for PySoftBodyBuilder {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("SoftBodyBuilder(<kwargs-built>)")
+            }
+        }
+
+        /// 角色控制器（rapier KinematicCharacterController：斜坡/台阶/贴墙滑动
+        /// 解算；2D）
+        #[cfg(feature = "physics2d")]
+        #[derive(PyPayload)]
+        #[pyattr]
+        #[pyclass(module = "pygame_physics", name = "CharacterController", unhashable = true)]
+        pub(crate) struct PyCharacterController {
+            pub(crate) inner: RefCell<
+                rapier_starfish_debug::dim2::prelude::KinematicCharacterController,
+            >,
+        }
+
+        #[cfg(feature = "physics2d")]
+        impl std::fmt::Debug for PyCharacterController {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("CharacterController(<kwargs-built>)")
+            }
+        }
+
         /// 调试渲染控制面（内容位集 = rapier DebugRenderMode；2D）
         #[cfg(feature = "physics2d")]
         #[derive(PyPayload)]
@@ -897,6 +933,43 @@ pub(crate) mod scheduler;
             }
         }
 
+        /// 软体 builder（3D：cuboid/cloth/sphere/rope/polygon/trimesh/
+        /// polyline；insert_soft_body 一次性消费）
+        #[cfg(feature = "physics3d")]
+        #[derive(PyPayload)]
+        #[pyattr]
+        #[pyclass(module = "pygame_physics", name = "SoftBodyBuilder3D", unhashable = true)]
+        pub(crate) struct PySoftBodyBuilder3D {
+            pub(crate) builder: RefCell<
+                Option<rapier_starfish_debug::dim3::prelude::SoftBodyBuilder>,
+            >,
+        }
+
+        #[cfg(feature = "physics3d")]
+        impl std::fmt::Debug for PySoftBodyBuilder3D {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("SoftBodyBuilder3D(<kwargs-built>)")
+            }
+        }
+
+        /// 角色控制器（3D：斜坡/台阶/贴墙滑动 + 重力方向任意）
+        #[cfg(feature = "physics3d")]
+        #[derive(PyPayload)]
+        #[pyattr]
+        #[pyclass(module = "pygame_physics", name = "CharacterController3D", unhashable = true)]
+        pub(crate) struct PyCharacterController3D {
+            pub(crate) inner: RefCell<
+                rapier_starfish_debug::dim3::prelude::KinematicCharacterController,
+            >,
+        }
+
+        #[cfg(feature = "physics3d")]
+        impl std::fmt::Debug for PyCharacterController3D {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("CharacterController3D(<kwargs-built>)")
+            }
+        }
+
         /// 调试渲染控制面（3D）
         #[cfg(feature = "physics3d")]
         #[derive(PyPayload)]
@@ -982,8 +1055,8 @@ pub(crate) mod scheduler;
 
 // ── 文件级 re-export（外部引用归位：pygame 会话的 draw_debug* 钩子）──
 #[cfg(feature = "physics2d")]
-pub(crate) use pygame_physics::{PyPhysicsWorld, PyRigidBodyBuilder, PyColliderBuilder, PyDebugDraw, PyLineSink, PyDebugLinesRenderer};
+pub(crate) use pygame_physics::{PyPhysicsWorld, PyRigidBodyBuilder, PyColliderBuilder, PySoftBodyBuilder, PyCharacterController, PyDebugDraw, PyLineSink, PyDebugLinesRenderer};
 #[cfg(any(feature = "physics2d", feature = "physics3d"))]
 pub(crate) use pygame_physics::module_def;
 #[cfg(feature = "physics3d")]
-pub(crate) use pygame_physics::{PyPhysicsWorld3D, PyRigidBodyBuilder3D, PyColliderBuilder3D, PyDebugDraw3D, PyLineSink3D, PyDebugLinesRenderer3D};
+pub(crate) use pygame_physics::{PyPhysicsWorld3D, PyRigidBodyBuilder3D, PyColliderBuilder3D, PySoftBodyBuilder3D, PyCharacterController3D, PyDebugDraw3D, PyLineSink3D, PyDebugLinesRenderer3D};
