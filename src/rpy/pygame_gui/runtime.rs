@@ -502,22 +502,17 @@ pub(crate) fn draw_ui(vm: &VirtualMachine, panel: PyObjectRef) -> PyResult<()> {
         rc2.borrow_mut().state.set_logical_size(w as f32, h as f32);
     }
     let key: RendererKey = (screen.color_format(), screen.sample_count());
-    // 合成 MVP（**mid 像素域 → 逻辑域 → NDC**）：present_mvp 定义域 =
-    // 逻辑像素，而 mid 面 = 逻辑点 × ppp 物理像素——预乘 1/ppp 缩放
-    // 把 mid 像素折回逻辑域（ppp=1 桌面恒等零变；Android letterbox
-    // ppp=fit.scale 时 mid 与画布物理 1:1，2026-11-18 巨大/裁剪根因）
-    let ppp = EGUI
-        .with(|c| c.borrow().as_ref().cloned())
-        .map_or(1.0, |rc| rc.borrow().ctx.pixels_per_point())
-        .max(0.25);
-    // 合成 MVP（两段式）：present_fit（画布→表面）× 画布像素正交
-    // （egui 恒像素域——与游戏相机种类解耦）× S(1/ppp)（mid 像素 =
-    // 逻辑点×ppp 折回逻辑域）
-    let compose_mvp = (screen.present_fit()
-        * starfish_pygame::render::pixel_ortho_mvp(screen.logical_size())
-        * glam::Mat4::from_scale(glam::Vec3::new(1.0 / ppp, 1.0 / ppp, 1.0)))
+    // 合成 MVP 基底（两段式，**不含 1/ppp**）：present_fit（画布→表面）×
+    // 画布像素正交（egui 恒像素域——与游戏相机种类解耦）。
+    // **1/ppp 折返必须在 build_frame 之后按 output.pixels_per_point 乘**：
+    // egui 的 set_pixels_per_point 走 zoom_factor 愿望值，`pixels_per_point()`
+    // 在 begin_pass 前仍读旧值——此处预读 = 帧首对账刚改 ppp 的那一帧
+    // 用旧 ppp 合成、mid 却按新 ppp 出图 = 整帧缩成 ppp 比例并居中
+    //（用户报的"set_scale 点击闪一下"，2026-11-29 帧序列取证）。
+    let compose_base = (screen.present_fit()
+        * starfish_pygame::render::pixel_ortho_mvp(screen.logical_size()))
     .to_cols_array_2d();
-    draw_ui_generic(vm, rc, panel, raw, key, compose_mvp, |boxed| {
+    draw_ui_generic(vm, rc, panel, raw, key, compose_base, |boxed| {
         starfish_pygame::render::session::with_screen(|pass| {
             pass.defer_overlay(boxed);
         })
@@ -557,11 +552,11 @@ pub(crate) fn draw_ui_on_surface(
     // 离屏目标恒 Rgba8Unorm 无 MSAA（Surface/Texture 纹理定约）——与
     // 主屏交换链格式（随平台漂移）分槽持管线
     let key: RendererKey = (egui_wgpu::wgpu::TextureFormat::Rgba8Unorm, 1);
-    let compose_mvp = starfish_pygame::render::pixel_ortho_mvp(
+    let compose_base = starfish_pygame::render::pixel_ortho_mvp(
         starfish_pygame::render::DrawTarget::size(surface),
     )
     .to_cols_array_2d();
-    draw_ui_generic(vm, rc, panel, raw, key, compose_mvp, |boxed| {
+    draw_ui_generic(vm, rc, panel, raw, key, compose_base, |boxed| {
         surface.defer_overlay(boxed)
     })
 }
@@ -575,7 +570,7 @@ fn draw_ui_generic(
     panel: PyObjectRef,
     raw: egui::RawInput,
     key: RendererKey,
-    compose_mvp: [[f32; 4]; 4],
+    compose_base: [[f32; 4]; 4],
     schedule: impl FnOnce(
         Box<dyn FnOnce(&mut starfish_pygame::render::OverlayCtx) + 'static>,
     ),
@@ -585,6 +580,12 @@ fn draw_ui_generic(
         .map(|r| (r.width() as u32, r.height() as u32))
         .unwrap_or((0, 0));
     let (output, jobs) = build_frame(&rc, &panel, raw, vm)?;
+    // 1/ppp 折返（mid 像素 = 逻辑点 × ppp → 折回逻辑域）**按本帧实际
+    // ppp** 乘：与 desc.size_in_pixels 同源，ppp 切换帧不再错位
+    let ppp = output.pixels_per_point.max(0.25);
+    let compose_mvp = (glam::Mat4::from_cols_array_2d(&compose_base)
+        * glam::Mat4::from_scale(glam::Vec3::new(1.0 / ppp, 1.0 / ppp, 1.0)))
+    .to_cols_array_2d();
 
     // 隐式文本输入（点空白失焦 + 键盘生命周期 + 场启动清残留）已下沉
     // egui-starfish-we 桥层（take_egui_input_we 每帧必经路径）——纯 Rust
