@@ -717,18 +717,20 @@ pub(crate) fn shutdown() {
     });
 }
 
-/// set_scale(ppp)：全局 UI 缩放（pixels_per_point——DPI 适配；Android
-/// 高分屏 / 桌面缩放场景：1.0 = 原生像素，1.5 = 控件放大 1.5 倍）。未
-/// 初始化静默（无运行时可调）。
+/// set_scale(ppp)：**光栅化密度**（pixels_per_point——DPI/超采样；不改
+/// 布局尺寸，见定约说明）。未初始化静默（无运行时可调）。
+///
+/// 定约（2026-11-29 实测收敛）：`points ≡ logical` 折返下，ppp 只决定
+/// mid 面栅格化分辨率（合成期按 1/ppp 折回逻辑域），**UI 在画布上的
+/// 占位不变**——所以它既不是"UI 放大"，也不能替代 `set_font_scale`。
+/// 旧实现此处立即 `set_zoom_factor`：调用发生在帧内（脚本在 draw 回调
+/// 里调），而本帧 desc/合成 MVP 已在帧首按旧 ppp 算好 → 一帧采样错位
+/// （用户看到"闪一下又恢复"），次帧被对账写回 → 视觉回归原样。改为
+/// **只写愿望、由帧首对账统一落**（次帧生效、整帧一致，无闪烁）。
 pub(crate) fn set_scale(ppp: f32) {
     // 用户缩放愿望（**持久分子**——帧级对账的乘法基准，见 draw_ui 侧
     // want 计算；thread_local Cell 贴 EGUI 同款单线程纪律）
     UI_SCALE_WISH.with(|w| w.set(ppp.max(0.25)));
-    EGUI.with(|c| {
-        if let Some(rc) = c.borrow().as_ref() {
-            rc.borrow().ctx.set_zoom_factor(ppp.max(0.25));
-        }
-    });
 }
 
 /// 用户 UI 缩放愿望（set_scale 写、帧级对账读——乘法基准）
@@ -813,6 +815,10 @@ pub(crate) fn set_font_scale(f: f32) {
                         base_spacing.button_padding.x * f,
                         base_spacing.button_padding.y * f,
                     );
+                    // 滑条/下拉长度同乘（egui 里与字阶解耦的固定宽度：
+                    // 不跟 = 字大了滑条还是 100pt，比例失衡观感）
+                    s.slider_width = base_spacing.slider_width * f;
+                    s.combo_width = base_spacing.combo_width * f;
                 });
             }
         }

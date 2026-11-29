@@ -67,9 +67,14 @@ egui 是否想要键盘输入。未初始化 = False。
 
 #### <span class="c-func">set_scale(ppp) / scale() -> float</span>
 
-全局 UI 缩放（pixels_per_point——DPI 适配，Android 高分屏常用；
-`1.0` = 原生像素）与当前值查询。**次帧生效**（egui 愿望值语义）；
-未初始化时 set 静默、scale 返回 `1.0`。
+**光栅化密度**（pixels_per_point——DPI / 超采样），`1.0` = 原生像素；
+`scale()` 回读当前值。**次帧生效**（愿望值语义，帧首对账统一落，
+无闪烁）；未初始化时 set 静默、scale 返回 `1.0`。
+
+**不是"UI 放大"**：`points ≡ logical` 定约下 ppp 在合成期按 `1/ppp`
+折回逻辑域，UI 在画布上的占位不变——只影响栅格化分辨率（>1 更锐，
+<1 更糊、显存更省）。要"控件整体变大变小"用
+`set_font_scale(f)`（字阶 + 框径 + 间距 + 滑条长度联动）。
 
 ## <span class="c-func">主题（2026-11-25 新增——gui.py 定典）</span>
 

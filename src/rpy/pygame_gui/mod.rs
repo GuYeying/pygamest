@@ -119,14 +119,15 @@ class UiBase:
             crate::rpy::pygame_gui::runtime::shutdown()
         }
 
-        /// set_scale(ppp)：全局 UI 缩放（pixels_per_point——DPI 适配，
-        /// Android 高分屏常用；1.0 = 原生像素）。
+        /// set_scale(ppp)：**光栅化密度**（pixels_per_point——DPI/超采样；
+        /// 1.0 = 原生像素）。不改布局尺寸（points≡logical 定约下 ppp 在
+        /// 合成期折回）——UI 变大变小用 set_font_scale。次帧生效。
         #[pyfunction]
         fn set_scale(ppp: f32, _vm: &VirtualMachine) {
             crate::rpy::pygame_gui::runtime::set_scale(ppp)
         }
 
-        /// scale() -> float：当前 UI 缩放（未初始化 = 1.0）。
+        /// scale() -> float：当前 ppp（未初始化 = 1.0）。
         #[pyfunction]
         fn scale(_vm: &VirtualMachine) -> f32 {
             crate::rpy::pygame_gui::runtime::scale()
