@@ -181,12 +181,12 @@ use std::cell::Cell;
                 )));
             }
             let sp = args.size.unwrap_or(SfPoint(400, 300));
-            let size = (sp.0.max(0) as u32, sp.1.max(0) as u32);
-            let bits = match &args.flags {
+            let _size = (sp.0.max(0) as u32, sp.1.max(0) as u32);
+            let _bits = match &args.flags {
                 Some(f) => flags_bits(f, vm)?,
                 None => 0,
             };
-            let id = args.id.unwrap_or_else(|| "win2".to_string());
+            let _id = args.id.unwrap_or_else(|| "win2".to_string());
             // 编译期分支：底层口仅 windows + multi-window feature 构建存
             // 在（we 白名单 compile_error 把关）——其余构建恒 Err（运行
             // 时抛错语义保留——用户定约）
@@ -295,9 +295,27 @@ use std::cell::Cell;
             starfish_pygame::display::get_skip_taskbar()
         }
 
+        /// set_corner_radius(radius)：窗口圆角半径（物理像素；0 = 直角）。
+        /// 跨平台口子——不支持的平台是空实现（调用不报错、读回 0）；当前
+        /// 仅 Windows 真实现（关 DWM 默认圆角 + SetWindowRgn 裁剪，硬边
+        /// 无抗锯齿，改窗口尺寸后要重设）。`set_skip_taskbar(True)` 默认
+        /// 把圆角清零，要圆角请在其后再调本函数。
+        #[pyfunction]
+        fn set_corner_radius(radius: u32, _vm: &VirtualMachine) {
+            starfish_pygame::display::set_corner_radius(radius);
+        }
+
+        /// get_corner_radius() -> int：窗口当前圆角半径（物理像素；stub
+        /// 平台恒 0）。
+        #[pyfunction]
+        fn get_corner_radius(_vm: &VirtualMachine) -> u32 {
+            starfish_pygame::display::get_corner_radius()
+        }
+
         /// set_tray(icon, tooltip="", menu=None) 收参（icon = 离屏
         /// Surface——RGBA 回读慢路径；menu = [(id, label), ...] 平铺——
         /// 收 PyObjectRef 列表手工拆元组，RP FromArgs 不支持元组列表）。
+        #[cfg(feature = "tray")]
         #[derive(FromArgs)]
         struct TraySetArgs {
             /// 图标（离屏 Surface——Screen 背板不回读）

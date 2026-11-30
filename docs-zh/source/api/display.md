@@ -214,12 +214,59 @@ with screen.raw_render(depth=True) as p:
 
 #### set_skip_taskbar(enable)
 
-任务栏 / Dock 隐藏开关。Windows 切换工具窗位（Alt+Tab 一并隐藏）；
-macOS 使用 Dock 级策略切换。
+任务栏 / Dock 隐藏开关。Windows 切换工具窗位 `WS_EX_TOOLWINDOW`
+（**Alt+Tab 一并隐藏**）；macOS 使用 Dock 级策略切换。
+
+Windows 上有个必然的副作用：工具窗的边框由系统重画成"细边 + 小标题栏 +
+**只剩一个关闭按钮**"，最小化/最大化按钮被系统摘掉。这不是本开关的 bug，
+而是工具窗语义——任务栏按钮的消失和边框变样是同一个扩展样式带来的，拆不开。
+
+桌宠要"连关闭按钮也不要"，就再加 `NOFRAME`（运行时调一次 `set_mode`
+即可，幂等）：整条标题栏消失，窗口只剩画面。
+
+圆角上本开关**默认给方角**（工具窗本来就只有小标题栏 + 关闭按钮，再叠
+DWM 圆角观感很乱）：开的时候等价于调一次 `set_corner_radius(0)`，关的时候
+把圆角偏好交还系统（`DWMWCP_DEFAULT`）。要圆角就在它之后再显式设。
+
+```python
+pygame.display.set_skip_taskbar(True)                    # 任务栏 + Alt+Tab 里消失
+pygame.display.set_mode((800, 600), pygame.display.NOFRAME)   # 顺手去掉整条标题栏
+pygame.display.set_corner_radius(18)                     # 想要圆角自己设（物理像素）
+```
 
 #### get_skip_taskbar() -> bool
 
 返回当前是否任务栏隐藏。
+
+#### set_corner_radius(radius)
+
+窗口圆角半径，单位**物理像素**，`0` = 直角。跨平台口子：不支持的平台是
+**空实现**（调用不报错，读回恒 0），所以脚本写一套代码即可跨平台运行。
+
+Windows 上的实现分两步：先关掉 Win11 对所有顶层窗口的"默认圆角"
+（`DwmSetWindowAttribute` + `DWMWCP_DONOTROUND`），`radius > 0` 时再用
+`SetWindowRgn` 挂一个圆角矩形裁剪区。三条实际约束：
+
+- **硬边无抗锯齿**：区域裁剪是二值的，屏幕上能看到轻微锯齿。想要平滑圆角
+  得自己把内容画进透明窗（`TRANSPARENT`）再用 alpha 画圆角。
+- **区域按建区时的窗口尺寸生成**：引擎在 `WM_SIZE` 里自动按新矩形重建，
+  `set_mode` 换尺寸、`RESIZABLE` 拖边都不需要调用方重设。
+- DWM 原生圆角只有三档（default / round / roundsmall），没有半径参数，所以
+  想要任意半径只能走区域裁剪这条路。
+
+```python
+pygame.display.set_corner_radius(16)     # 16 物理像素圆角
+pygame.display.set_corner_radius(0)      # 回到直角（并清掉裁剪区）
+```
+
+macOS / Linux / Web / Android / iOS 目前是空实现（各平台注释里写了落地路径：
+macOS 可走 `contentView.layer.cornerRadius`；Wayland 没有窗口级圆角协议，圆角
+归合成器或靠透明表面自绘）。
+
+#### get_corner_radius() -> int
+
+返回窗口当前圆角半径（物理像素）；stub 平台恒 `0`。注意它是**上次设置的
+值**，不是从 OS 反查——Windows 用区域裁剪，系统侧没有"半径"可读回。
 
 #### set_tray(icon, tooltip="", menu=None)
 
