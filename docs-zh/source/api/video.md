@@ -74,6 +74,10 @@ video = await pygame.video.open("cutscene.mp4")
 推进解码与播放。每帧调用一次，`dt` 传距上次调用的秒数
 （通常 `1.0 / 60.0`）。解码错误抛 `ValueError`。
 
+**音轨也由这里驱动**：视频声音走 `pygame.mixer` 的流式声部，每帧
+`update()` 才会按播放时钟往声部里推 PCM——不调 `update()`（例如暂停）
+等于不发声，这与"暂停时画面不动"是同一个开关。
+
 ```python
 video.update(1.0 / 60.0)
 ```
@@ -105,6 +109,10 @@ if frame is not None:
 
 媒体是否包含音轨。
 
+打开时自动挂接 `pygame.mixer` 的流式声部（没 `mixer.init()` 也行，首次
+打开视频时惰性建设备）。无音轨、音轨损坏、或音频设备建不起来时自动退
+纯视频模式——画面照常播，`has_audio()` 为 `False`，不会抛错。
+
 #### set_video_enabled(enabled)
 
 视频轨开关。设为 `False` 后只播音频不播画面（纯音乐模式）。
@@ -119,11 +127,24 @@ video.set_video_enabled(False)
 
 #### set_audio_volume(volume)
 
-音量，`0.0`（静音）到 `1.0`（原始音量）。
+音量，`0.0`（静音）到 `1.0`（原始音量），缺省 `1.0`。直通 mixer 声部，
+运行时随时可调。
 
 #### set_muted(muted)
 
 静音开关。`True` = 静音（不影响音量设定）。
+
+#### audio_pushed_frames() -> int
+
+音轨声部**累计已接受的 PCM 帧数**——诊断用。每秒约涨 48000（设备
+采样率），说明混音回调在消费、声音真的往设备送；如果这个数停在
+`16384` 附近不动，代表声部环形缓冲满了没人读（音频设备没起来）。
+
+```python
+print(video.audio_pushed_frames())   # 播放中应持续增长
+```
+
+无音轨恒为 `0`。
 
 ## 平台差异
 

@@ -72,12 +72,26 @@ use std::cell::Cell;
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let rp = resolve_path(p);
-                    let v = self
-                        .inner
-                        .open(rp.clone())
-                        .map_err(|e| {
+                    // 音轨同异步口：有 mixer 就挂声部，无音轨/无设备退纯视频
+                    let voice = crate::rpy::bridge::with_mixer(vm, |m| m.open_stream_voice()).ok();
+                    let v = if let Some(voice) = voice {
+                        let spare = voice.clone();
+                        match self.inner.open_with_audio(rp.clone(), voice) {
+                            Ok(v) => v,
+                            Err(_) => {
+                                spare.close();
+                                self.inner.open(rp.clone()).map_err(|e| {
+                                    vm.new_value_error(format!(
+                                        "video.open 失败: {e:?} path={rp}"
+                                    ))
+                                })?
+                            }
+                        }
+                    } else {
+                        self.inner.open(rp.clone()).map_err(|e| {
                             vm.new_value_error(format!("video.open 失败: {e:?} path={rp}"))
-                        })?;
+                        })?
+                    };
                     Ok(PyVideo { inner: std::cell::RefCell::new(v) }.into_ref(&vm.ctx))
                 }
             }
@@ -122,18 +136,28 @@ use std::cell::Cell;
             #[cfg(target_arch = "wasm32")]
             {
                 use wasm_bindgen_futures::spawn_local;
-                let _ = vm;
                 let p = path.to_str().unwrap_or_default().to_string();
                 // VideoSystem::new 构造期取 GPU 槽（wasm 主线程 = 同步段 ✓）
                 let sys = SfVideoSystem::new();
                 let vm_mod = std::rc::Rc::new(sys.module());
+                // 音轨声部：mixer 惰性建音频设备；取不到就纯视频
+                let voice = crate::rpy::bridge::with_mixer(vm, |m| m.open_stream_voice()).ok();
                 let handle = WASM_JOBS.with(|jobs| {
                     let h = jobs.borrow().len() + 1;   // 句柄 = 索引 + 1（0 保留）
                     jobs.borrow_mut().push(None);      // Pending 占位
                     h
                 });
                 spawn_local(async move {
-                    let opened = vm_mod.open(p).await.ok();
+                    let opened = match voice {
+                        Some(v) => match vm_mod.open_with_audio(p.clone(), v.clone()).await {
+                            Ok(vid) => Some(vid),
+                            Err(_) => {
+                                v.close();       // 无音轨：撤声部，回退纯视频
+                                vm_mod.open(p).await.ok()
+                            }
+                        },
+                        None => vm_mod.open(p).await.ok(),
+                    };
                     WASM_JOBS.with(|jobs| {
                         jobs.borrow_mut()[handle as usize - 1] = opened;
                     });
@@ -150,9 +174,20 @@ use std::cell::Cell;
                 // ——worker 线程无槽必 panic）；open 本体只吃 device/queue
                 // 的 Arc 克隆（wgpu 句柄 Send+Sync），移进 worker 安全
                 let sys = SfVideoSystem::new();
+                // 音轨声部同样只能在引擎线程取（mixer 是 thread_local）；
+                // 设备建不起来就退纯视频，不能因为没声卡连画面都打不开
+                let voice = crate::rpy::bridge::with_mixer(vm, |m| m.open_stream_voice()).ok();
                 let reg = OPEN_JOBS.get_or_init(Default::default);
                 let h = reg.spawn(move || {
                     let rp = resolve_path(&p);
+                    if let Some(v) = voice {
+                        let spare = v.clone();
+                        match sys.open_with_audio(rp.clone(), v) {
+                            Ok(vid) => return Ok(SendVideo(vid)),
+                            // 无音轨 / 坏音轨：撤掉这个声部，回退纯视频
+                            Err(_) => spare.close(),
+                        }
+                    }
                     sys.open(rp)
                         .map(SendVideo)
                         .map_err(|e| format!("video.open 失败: {e:?} path={p}"))
@@ -299,6 +334,16 @@ use std::cell::Cell;
             #[pymethod]
             fn set_muted(&self, m: bool) {
                 self.inner.borrow().set_muted(m)
+            }
+
+            /// audio_pushed_frames() -> int：音轨声部累计已接受帧数。
+            ///
+            /// 诊断口——持续增长 = 混音回调在消费（声音真的往设备送）；
+            /// 停在 16384（环容量）附近 = 环满没人读，音轨没到设备。
+            /// 无音轨恒 0。
+            #[pymethod]
+            fn audio_pushed_frames(&self) -> u64 {
+                self.inner.borrow().audio_pushed_frames()
             }
         }
     }
