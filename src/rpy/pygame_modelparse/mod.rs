@@ -19,7 +19,7 @@
 //! - Model.glb() -> bytes、Model.save_glb(path) -> int（字节数）
 //! - Model.json() -> str（glTF JSON 原文）
 
-use rustpython_derive::{pymodule, pyclass};
+use rustpython_derive::{pymodule, pyclass, FromArgs};
 use rustpython_vm::{PyPayload, PyRef, PyResult, VirtualMachine};
 
 #[pymodule(name = "pygame_modelparse")]
@@ -29,6 +29,15 @@ pub mod pygame_modelparse {
     use rustpython_vm::PyObjectRef;
 
     use ::polysmelt::document::{Document, Pose};
+
+    /// bake 收参（animation / fps 可省——缺省 -1 / 30.0）
+    #[derive(FromArgs)]
+    pub(crate) struct BakeArgs {
+        #[pyarg(any, optional)]
+        pub(crate) animation: Option<PyObjectRef>,
+        #[pyarg(any, optional)]
+        pub(crate) fps: Option<PyObjectRef>,
+    }
 
     /// 已解析模型（Document 薄壳——JSON + buffer 字节已经全在内存）。
     #[derive(PyPayload)]
@@ -48,6 +57,52 @@ pub mod pygame_modelparse {
     fn floats<'a>(vm: &VirtualMachine, it: impl Iterator<Item = &'a f32>) -> PyObjectRef {
         let v: Vec<PyObjectRef> = it.map(|x| vm.ctx.new_float(*x as f64).into()).collect();
         vm.ctx.new_list(v).into()
+    }
+
+    /// 列主矩阵 → (平移 3, 旋转 4, 缩放 3)：骨骼局部 TRS 的拆解。
+    fn trs_of(m: glam::Mat4) -> [f32; 10] {
+        let (s, r, t) = m.to_scale_rotation_translation();
+        let q = r.to_array(); // [x, y, z, w]
+        [t.x, t.y, t.z, q[0], q[1], q[2], q[3], s.x, s.y, s.z]
+    }
+
+    /// 展平姿态里的骨架 → Python 骨骼表。`Bone::matrix` 是世界变换，
+    /// 这里换成**相对父骨的局部 TRS**（ozz 骨架要的就是这份）。
+    fn bone_list(
+        m: &::polysmelt::mesh::Mesh,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyObjectRef> {
+        let world: Vec<glam::Mat4> = m
+            .skeleton
+            .iter()
+            .map(|b| glam::Mat4::from_cols_array(&b.matrix))
+            .collect();
+        let mut out: Vec<PyObjectRef> = Vec::with_capacity(m.skeleton.len());
+        for (i, b) in m.skeleton.iter().enumerate() {
+            let local = match b.parent.and_then(|p| world.get(p)) {
+                Some(pw) => pw.inverse() * world[i],
+                None => world[i],
+            };
+            let trs = trs_of(local);
+            let d = vm.ctx.new_dict();
+            let name = b.name.clone().unwrap_or_else(|| format!("bone{i}"));
+            d.set_item("name", vm.ctx.new_str(name.as_str()).into(), vm)
+                .map_err(|e| vm.new_runtime_error(format!("骨骼名写入失败: {e:?}")))?;
+            d.set_item(
+                "parent",
+                vm.ctx.new_int(b.parent.map_or(-1, |p| p as i64)).into(),
+                vm,
+            )
+            .map_err(|e| vm.new_runtime_error(format!("骨骼父索引写入失败: {e:?}")))?;
+            d.set_item("node", vm.ctx.new_int(b.node as i64).into(), vm)
+                .map_err(|e| vm.new_runtime_error(format!("骨骼节点写入失败: {e:?}")))?;
+            for (k, sl) in [("t", &trs[0..3]), ("r", &trs[3..7]), ("s", &trs[7..10])] {
+                d.set_item(k, floats(vm, sl.iter()), vm)
+                    .map_err(|e| vm.new_runtime_error(format!("骨骼 {k} 写入失败: {e:?}")))?;
+            }
+            out.push(d.into());
+        }
+        Ok(vm.ctx.new_list(out).into())
     }
 
     #[pyclass]
@@ -94,6 +149,8 @@ pub mod pygame_modelparse {
             let mut uvs: Vec<f32> = Vec::new();
             let mut colors: Vec<f32> = Vec::new();
             let mut indices: Vec<u32> = Vec::new();
+            let mut joints: Vec<f32> = Vec::new();
+            let mut weights: Vec<f32> = Vec::new();
             let mut groups: Vec<PyObjectRef> = Vec::new();
             for p in &m.prims {
                 let base = (positions.len() / 3) as u32;
@@ -118,6 +175,21 @@ pub mod pygame_modelparse {
                     colors.extend(std::iter::repeat(1.0f32).take(p.positions.len() * 3));
                 }
                 indices.extend(p.indices.iter().map(|i| i + base));
+
+                // 蒙皮：每顶点 4 个关节号（进 skeleton 索引）+ 4 个权重
+                if p.skin_joints.len() == p.positions.len() {
+                    for j in &p.skin_joints {
+                        for k in j {
+                            joints.extend_from_slice(&[*k as f32]);
+                        }
+                    }
+                    for w in p.renormalized_skin_weights() {
+                        weights.extend_from_slice(&w);
+                    }
+                } else {
+                    joints.extend(std::iter::repeat(0.0f32).take(p.positions.len() * 4));
+                    weights.extend(std::iter::repeat(0.0f32).take(p.positions.len() * 4));
+                }
 
                 let g = vm.ctx.new_dict();
                 let pairs: [(&str, PyObjectRef); 5] = [
@@ -159,6 +231,198 @@ pub mod pygame_modelparse {
             set("vertices", vm.ctx.new_int((positions.len() / 3) as i64).into())?;
             set("groups", vm.ctx.new_list(groups).into())?;
             set("materials", vm.ctx.new_int(m.materials.len() as i64).into())?;
+            set("joints", floats(vm, joints.iter()))?;
+            set("weights", floats(vm, weights.iter()))?;
+            set("bones", bone_list(&m, vm)?)?;
+            Ok(d.into())
+        }
+
+        /// skins() -> list[dict]：蒙皮表——joints（**骨骼号**，指向
+        /// mesh()["bones"]，也就是顶点 JOINTS_0 的编号空间）+
+        /// inverse_bind（平铺 16×n 列主逆绑定矩阵）。GPU 蒙皮的
+        /// `骨矩阵 = 骨世界矩阵 × inverse_bind` 就差这一份。
+        #[pymethod]
+        fn skins(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let rig = self
+                .doc
+                .rig()
+                .map_err(|e| vm.new_value_error(format!("读骨骼树失败: {e:?}")))?;
+            let mesh = self
+                .doc
+                .flatten(Pose::Rest)
+                .map_err(|e| vm.new_value_error(format!("展平失败: {e:?}")))?
+                .ok_or_else(|| vm.new_value_error("该模型不绘制任何三角面（空场景？）"))?;
+            // 节点号 → 骨骼号（骨架按 node 反查）
+            let bone_of_node: Vec<i64> = mesh
+                .skeleton
+                .iter()
+                .map(|b| b.node as i64)
+                .collect();
+            let mut out: Vec<PyObjectRef> = Vec::new();
+            for s in &rig.skins {
+                let joints: Vec<i64> = s
+                    .joints
+                    .iter()
+                    .map(|&n| {
+                        bone_of_node
+                            .iter()
+                            .position(|&x| x == n as i64)
+                            .map_or(-1, |b| b as i64)
+                    })
+                    .collect();
+                if joints.iter().any(|&j| j < 0) {
+                    continue; // 这副蒙皮没进展平骨架，跳过
+                }
+                let mut ibm: Vec<f32> = Vec::with_capacity(joints.len() * 16);
+                for m in s.inverse_bind.iter().take(joints.len()) {
+                    ibm.extend_from_slice(m);
+                }
+                let d = vm.ctx.new_dict();
+                let name = s.name.clone().unwrap_or_default();
+                d.set_item("name", vm.ctx.new_str(name.as_str()).into(), vm)
+                    .map_err(|e| vm.new_runtime_error(format!("蒙皮名写入失败: {e:?}")))?;
+                let jl: Vec<PyObjectRef> = joints
+                    .iter()
+                    .map(|&j| vm.ctx.new_int(j).into())
+                    .collect();
+                d.set_item("joints", vm.ctx.new_list(jl).into(), vm)
+                    .map_err(|e| vm.new_runtime_error(format!("关节表写入失败: {e:?}")))?;
+                d.set_item("inverse_bind", floats(vm, ibm.iter()), vm)
+                    .map_err(|e| vm.new_runtime_error(format!("逆绑定写入失败: {e:?}")))?;
+                out.push(d.into());
+            }
+            Ok(vm.ctx.new_list(out).into())
+        }
+
+        /// animations() -> list[dict]：动画表——name / duration（秒）/
+        /// channels（通道数）/ frame_rate（源里没写则 -1）。
+        #[pymethod]
+        fn animations(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let rig = self
+                .doc
+                .rig()
+                .map_err(|e| vm.new_value_error(format!("读骨骼树失败: {e:?}")))?;
+            let mut out: Vec<PyObjectRef> = Vec::new();
+            for a in &rig.animations {
+                let (t0, t1) = a.span();
+                let d = vm.ctx.new_dict();
+                let name = a.name.clone().unwrap_or_default();
+                d.set_item("name", vm.ctx.new_str(name.as_str()).into(), vm)
+                    .map_err(|e| vm.new_runtime_error(format!("动画名写入失败: {e:?}")))?;
+                d.set_item(
+                    "duration",
+                    vm.ctx.new_float((t1 - t0) as f64).into(),
+                    vm,
+                )
+                .map_err(|e| vm.new_runtime_error(format!("动画时长写入失败: {e:?}")))?;
+                d.set_item(
+                    "channels",
+                    vm.ctx.new_int(a.channels.len() as i64).into(),
+                    vm,
+                )
+                .map_err(|e| vm.new_runtime_error(format!("动画通道写入失败: {e:?}")))?;
+                let rate = a.frame_rate.map_or(-1.0, |r| r);
+                d.set_item("frame_rate", vm.ctx.new_float(rate).into(), vm)
+                    .map_err(|e| vm.new_runtime_error(format!("帧率写入失败: {e:?}")))?;
+                out.push(d.into());
+            }
+            Ok(vm.ctx.new_list(out).into())
+        }
+
+        /// bake(animation=-1, fps=30.0) -> dict：把动画按 fps 采样成
+        /// **骨骼局部 TRS**（ozz 动画的形态）——times 是秒，locals 平铺
+        /// 每帧每骨 10 个数（t3 r4 s3），骨序与 mesh()["bones"] 一致。
+        /// animation=-1 只取静止姿态（一帧）。
+        #[pymethod]
+        fn bake(
+            &self,
+            args: BakeArgs,
+            vm: &VirtualMachine,
+        ) -> PyResult<PyObjectRef> {
+            use rustpython_vm::TryFromObject;
+            let anim = match args.animation {
+                Some(o) => i64::try_from_object(vm, o)
+                    .map_err(|_| vm.new_type_error("animation 要整数（-1 = 静止姿态）"))?,
+                None => -1,
+            };
+            let fps = match args.fps {
+                Some(o) => f64::try_from_object(vm, o)
+                    .map_err(|_| vm.new_type_error("fps 要数字"))?,
+                None => 30.0,
+            }
+            .max(1.0);
+
+            let rig = self
+                .doc
+                .rig()
+                .map_err(|e| vm.new_value_error(format!("读骨骼树失败: {e:?}")))?;
+            let mesh = self
+                .doc
+                .flatten(Pose::Rest)
+                .map_err(|e| vm.new_value_error(format!("展平失败: {e:?}")))?
+                .ok_or_else(|| vm.new_value_error("该模型不绘制任何三角面（空场景？）"))?;
+            let bones = &mesh.skeleton;
+            if bones.is_empty() {
+                return Err(vm.new_value_error("该模型没有骨架（无 skin）"));
+            }
+
+            let anim_idx = if anim < 0 { None } else { Some(anim as usize) };
+            if let Some(a) = anim_idx {
+                if rig.animations.get(a).is_none() {
+                    return Err(vm.new_value_error(format!(
+                        "动画号 {a} 越界（共 {} 条）",
+                        rig.animations.len()
+                    )));
+                }
+            }
+            let (t0, t1) = anim_idx
+                .and_then(|a| rig.animations.get(a))
+                .map(|a| a.span())
+                .unwrap_or((0.0, 0.0));
+            let frames = if anim_idx.is_some() {
+                ((t1 - t0) as f64 * fps).round() as usize + 1
+            } else {
+                1
+            };
+
+            let mut times: Vec<f32> = Vec::with_capacity(frames);
+            let mut locals: Vec<f32> = Vec::with_capacity(frames * bones.len() * 10);
+            let mut pose = Vec::new();
+            for f in 0..frames {
+                let t = if anim_idx.is_some() {
+                    t0 + (f as f32) / (fps as f32)
+                } else {
+                    0.0
+                };
+                // 时间轴从 0 起（动画首帧常在 t>0——ozz 的采样缓存
+                // 假定 ratio 0 对应第一个时间点，不归零会在起点回退）
+                times.push(t - t0);
+                rig.pose_into(anim_idx, t, &mut pose);
+                let world = rig.world(&pose);
+                for (bi, b) in bones.iter().enumerate() {
+                    let w = world
+                        .get(b.node)
+                        .map(|m| glam::Mat4::from_cols_array(m))
+                        .unwrap_or(glam::Mat4::IDENTITY);
+                    let local = match b.parent.and_then(|p| bones.get(p)).and_then(|pb| world.get(pb.node)) {
+                        Some(pw) => glam::Mat4::from_cols_array(pw).inverse() * w,
+                        None => w,
+                    };
+                    locals.extend_from_slice(&trs_of(local));
+                    let _ = bi;
+                }
+            }
+
+            let d = vm.ctx.new_dict();
+            let set = |k: &str, v: PyObjectRef| {
+                d.set_item(k, v, vm)
+                    .map_err(|e| vm.new_runtime_error(format!("字典写入 {k} 失败: {e:?}")))
+            };
+            set("times", floats(vm, times.iter()))?;
+            set("locals", floats(vm, locals.iter()))?;
+            set("bones", vm.ctx.new_int(bones.len() as i64).into())?;
+            set("frames", vm.ctx.new_int(frames as i64).into())?;
+            set("duration", vm.ctx.new_float((t1 - t0) as f64).into())?;
             Ok(d.into())
         }
 

@@ -39,8 +39,12 @@ DCC 交换里常见的资产。
 没开的格式解析会返回 `ValueError`（上游 `FeatureDisabled`）。
 
 **姿态**：`mesh()` 取**静态姿态**（`Pose::Rest`）——节点变换、实例、
-morph、skin 全部烘平成一份三角面。要播动画就走 `pygame_ozz` 那条
-（ozz 吃 .ozz 骨骼动画），本模块不做动画求值。
+morph、skin 全部烘平成一份三角面。想让它动起来，本模块另出一套骨骼数据：
+`mesh()["bones"]`（骨架）、`mesh()["joints"]/["weights"]`（每顶点四路骨号
+与权重）、`skins()`（逆绑定矩阵）、`animations()` + `bake()`
+（动画按 fps 采样成每骨局部 TRS）。这套正好是 `pygame_ozz` 的输入形态——
+`SkeletonBuilder` / `AnimationBuilder` 直接吃，采样出的骨世界矩阵再和
+`skins()` 的逆绑定相乘就是蒙皮矩阵。完整链路见 `anim.py`。
 ```
 
 ## <span class="c-class">类</span>
@@ -85,6 +89,28 @@ morph、skin 全部烘平成一份三角面。要播动画就走 `pygame_ozz` �
 | `prims` | `int` | 拼接了几个 primitive |
 | `vertices` | `int` | 顶点数（= len(positions)//3） |
 | `materials` | `int` | 材质数（= `len(materials())`，省一次调用） |
+| `bones` | `list[dict]` | 骨架，详见下条；无骨架时空表 |
+| `joints` | `list[float]` | 每顶点 4 个**骨骼号**（平铺，指向 `bones`，缺省补 0） |
+| `weights` | `list[float]` | 每顶点 4 个权重（已归一，缺省补 0） |
+
+`bones` 每项：
+
+| 键 | 类型 | 说明 |
+|---|---|---|
+| `name` | `str` | 骨骼名（节点名） |
+| `parent` | `int` | 父骨**骨骼号**，根骨 -1；保证父在子之前 |
+| `node` | `int` | 原文档里的节点号（`json()` 里对得上） |
+| `t` | `list[float]` | rest 局部平移 xyz（父骨空间） |
+| `r` | `list[float]` | rest 局部旋转四元数 **xyzw** |
+| `s` | `list[float]` | rest 局部缩放 xyz |
+
+`t/r/s` 是**局部**值：把骨世界矩阵乘上父骨世界矩阵的逆再拆出来的。
+`pygame_ozz.SkeletonBuilder.add_joint(name, parent, t, r, s)` 收的正是这
+五样，可以直接转手。
+
+`joints` / `weights` 是**逐顶点**的，长度都是 `vertices * 4`——正好对应
+着色器里的两个 `float32x4` 顶点属性。注意 glTF 源文件里的 JOINTS_0 是
+“skin 槽号”，这里已经换算成骨骼号，所以可以直接拿去索引 `bones`。
 
 `groups` 是**分材质绘制**的关键：一个模型常被拆成多个 primitive，各自
 绑不同材质（box_animated 就是外蓝内紫两个），所以按 group 切顶点区间、
@@ -93,6 +119,62 @@ morph、skin 全部烘平成一份三角面。要播动画就走 `pygame_ozz` �
 
 空场景（没有任何可画三角面）抛 ValueError。索引上限照旧是 u16——
 超过 65535 顶点要自己分块（`VertexBuf.set_indices` 收 u16）。
+
+#### <span class="c-func">skins() -> list[dict]</span>
+
+蒙皮表（一副模型通常一条）：
+
+| 键 | 类型 | 说明 |
+|---|---|---|
+| `name` | `str` | 蒙皮名（常为空） |
+| `joints` | `list[int]` | 参与蒙皮的**骨骼号**，顺序与 `inverse_bind` 对齐 |
+| `inverse_bind` | `list[float]` | 平铺逆绑定矩阵（每关节 16 个 f32，**列主序**） |
+
+逆绑定矩阵就是「把顶点从模型空间搬进骨空间」的那一步：蒙皮矩阵 =
+`骨世界矩阵 × inverse_bind`。
+
+`joints` **可以少于** `bones` 总数——glTF 的 skin 只列真正被蒙皮的关节
+（cesium_man 21 骨里只有 19 根在 skin 里，rigged_simple 是 4 骨里的 2 根）。
+没进 skin 的骨，逆绑定按 `rest 骨世界矩阵的逆` 自己推即可（`anim.py` 里
+就是这么补的），否则那些顶点会挂在单位矩阵上纹丝不动。
+
+```{note}
+**两套空间的坑**：`bones` 的 TRS 来自本模块内部的骨架（Z-up），而
+`inverse_bind` 是资产原文里的值（glTF 是 Y-up）。rest 姿态下
+`rest_world × ibm` 对所有骨都等于同一个固定旋转 C——不是单位矩阵。
+要么把蒙皮矩阵共轭成 `C·(world·ibm)·C⁻¹`，要么把模型矩阵左乘 `C⁻¹`；
+不管的话整具模型会整体歪 90°。`anim.py` 走的是后者，并把 `C` 的一致性
+打到了控制台。
+```
+
+#### <span class="c-func">animations() -> list[dict]</span>
+
+动画表：每项 `{"name": str, "duration": float, "channels": int,
+"frame_rate": float}`。`duration` 是秒（首尾时间点之差）；`channels` 是
+通道数（一个节点的一条平移/旋转/缩放就是一个通道）；`frame_rate` 源文件
+没写就是 **-1**，`bake()` 用的采样率自己定。
+
+#### <span class="c-func">bake(animation=-1, fps=30.0) -> dict</span>
+
+把动画按 `fps` 采样成**每骨局部 TRS**——也就是 `pygame_ozz` 动画的形态：
+
+| 键 | 类型 | 说明 |
+|---|---|---|
+| `times` | `list[float]` | 每帧时间（秒），**已经归零**（首帧 t0 减掉了） |
+| `locals` | `list[float]` | 平铺：每帧每骨 10 个数 `t3 r4 s3`，骨序同 `bones` |
+| `bones` | `int` | 骨数 |
+| `frames` | `int` | 帧数（= duration×fps 四舍五入 + 1） |
+| `duration` | `float` | 动画时长（秒） |
+
+`animation=-1` 只取一帧静止姿态（`frames=1`）。`fps` 缺省 30——
+采样率越高越贴原曲线、字节越多，24 帧/秒够用。
+
+```{note}
+`times` 归零是**必须**的：动画首帧常常不在 t=0（rigged_simple 首帧在
+0.0417），时间轴不归零的话 ozz 在 `ratio=0` 处会往第一帧之前回退，
+采样直接 index out of bounds。
+```
+
 
 #### <span class="c-func">materials() -> list[dict]</span>
 
@@ -159,7 +241,7 @@ buf.set_indices(mesh["indices"][:65535])   # u16 上限，大模型自己分块
 
 ## 样例
 
-两个案例在 `pygamest-dev/examples/pure_examples/pygame/modelparse/`：
+三个案例在 `pygamest-dev/examples/pure_examples/pygame/modelparse/`：
 
 **`load.py` —— 只验解析**。四份真实资产（两份 glTF、两份 COLLADA，单位
 分别米 / 英寸 / 厘米）逐份解析并打印全部接口点验，再归一化到同一尺幅用
@@ -210,3 +292,44 @@ for g in me["groups"]:                      # 一个 primitive 一组的绘制
 
 按键 1-3 换模型、R 自转、T 贴图开关、ESC 退出；也可以
 `python render.py 1 0.78 still` 直接固定模型号 / 起始角 / 关自转，方便截图回归。
+
+**`anim.py` —— 骨骼动画（modelparse + ozz + GPU 蒙皮）**。三段链路：
+
+```python
+m = pygame_modelparse.load(path)
+me, skins = m.mesh(), m.skins()
+
+# ① 骨数据 → ozz 资产
+sb = pygame_ozz.SkeletonBuilder()
+for b in me["bones"]:
+    sb.add_joint(b["name"], b["parent"], b["t"], b["r"], b["s"])
+baked = m.bake(0, 24.0)                       # 动画按 24 帧采样成每骨局部 TRS
+ab = pygame_ozz.AnimationBuilder(m.animations()[0]["name"])
+nb = baked["bones"]
+for i, t in enumerate(baked["times"]):
+    ab.add_frame(t, baked["locals"][i * nb * 10:(i + 1) * nb * 10])
+player = pygame_ozz.player_from_bytes(sb.to_bytes(), ab.to_bytes())
+
+# ② 顶点：pos3 nrm3 uv2 col3 joints4 weights4
+verts += me["joints"][v * 4:v * 4 + 4] + me["weights"][v * 4:v * 4 + 4]
+
+# ③ 每帧：ozz 采样 → 上传骨世界矩阵；逆向绑定矩阵只上传一次
+player.sample(t / player.duration())
+ac.write_buffer(bones_buf, player.model_matrices())
+```
+
+顶点着色器做线性混合蒙皮（四路骨矩阵按权重加权，权重和归一）：
+
+```wgsl
+let m = bones[j] * ibm[j];                    // 骨世界 × 逆绑定
+skinned = skinned + (m * vec4<f32>(v.pos, 1.0)).xyz * w;
+```
+
+界面上的信息：骨数 / 三角数 / 贴图数 / 动画帧数 / 时长 / 进度 / 暂停状态。
+控制台打三行自检——`ozz 采样出的骨世界位置 vs 用 bake 的局部 TRS 手乘一遍`
+（差值只来自 16 位量化，实测 1.5e-4 / 1.1e-3）、`空间差 C 的一致性`、
+`逆绑定有几根来自 skin`。
+
+按键 1-2 换模型、空格暂停、R 重播、ESC 退出；
+`python anim.py 0 0.35 still` 是固定模型号 / 起始进度 / 定格，方便截图回归。
+

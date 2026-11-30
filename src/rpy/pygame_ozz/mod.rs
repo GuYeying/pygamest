@@ -28,6 +28,9 @@ pub mod pygame_ozz {
         function::ArgIntoFloat, PyObjectRef, Py, PyPayload, PyRef, PyResult, VirtualMachine,
         types::Constructor, builtins::PyType,
     };
+    use rustpython_vm::builtins::{PyBytesRef, PyStrRef};
+    use rustpython_vm::TryFromObject;
+    use ::pygame_ozz::build;
     use std::cell::RefCell;
 
     // 内层模块与 crate 同名——`::` 全路径别名（pygame_spine 同款）
@@ -170,6 +173,226 @@ pub mod pygame_ozz {
             }
             .into_ref(&vm.ctx)),
             Err(e) => Err(vm.new_value_error(format!("ozz demo 资产加载失败: {e:?}"))),
+        }
+    }
+
+    /// player_from_bytes(skeleton_bytes, animation_bytes) -> OzzPlayer：
+    /// 内存字节直构——配合 SkeletonBuilder / AnimationBuilder，把任意
+    /// 来源（glTF 的 rig、DCC 导出的骨架）烘成 ozz 资产后当场跑。
+    #[pyfunction]
+    fn player_from_bytes(
+        skeleton_bytes: PyBytesRef,
+        animation_bytes: PyBytesRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyRef<PyOzzPlayer>> {
+        match ozz::Player::new(skeleton_bytes.as_bytes(), animation_bytes.as_bytes()) {
+            Ok(p) => Ok(PyOzzPlayer {
+                inner: RefCell::new(p),
+            }
+            .into_ref(&vm.ctx)),
+            Err(e) => Err(vm.new_value_error(format!("ozz 资产加载失败: {e:?}"))),
+        }
+    }
+
+    fn floats(obj: PyObjectRef, vm: &VirtualMachine) -> PyResult<Vec<f32>> {
+        let v: Vec<f64> =
+            vm.extract_elements_with(&obj, |o| f64::try_from_object(vm, o.to_owned()))?;
+        Ok(v.into_iter().map(|x| x as f32).collect())
+    }
+
+    fn vec3(obj: PyObjectRef, what: &str, vm: &VirtualMachine) -> PyResult<[f32; 3]> {
+        let v = floats(obj, vm)?;
+        if v.len() != 3 {
+            return Err(vm.new_value_error(format!("{what} 要 3 个数，收到 {}", v.len())));
+        }
+        Ok([v[0], v[1], v[2]])
+    }
+
+    fn vec4(obj: PyObjectRef, what: &str, vm: &VirtualMachine) -> PyResult<[f32; 4]> {
+        let v = floats(obj, vm)?;
+        if v.len() != 4 {
+            return Err(vm.new_value_error(format!("{what} 要 4 个数，收到 {}", v.len())));
+        }
+        Ok([v[0], v[1], v[2], v[3]])
+    }
+
+    /// SkeletonBuilder —— 逐关节攒骨架，to_bytes() 出 .ozz 字节。
+    /// 关节必须父在子前（父索引 < 自己）。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "SkeletonBuilder", unhashable = true)]
+    pub(crate) struct PySkeletonBuilder {
+        joints: RefCell<Vec<build::Joint>>,
+    }
+
+    impl std::fmt::Debug for PySkeletonBuilder {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&format!("SkeletonBuilder(<{} joints>)", self.joints.borrow().len()))
+        }
+    }
+
+    impl Constructor for PySkeletonBuilder {
+        type Args = ();
+        fn py_new(_cls: &Py<PyType>, _args: (), _vm: &VirtualMachine) -> PyResult<Self> {
+            Ok(Self {
+                joints: RefCell::new(Vec::new()),
+            })
+        }
+    }
+
+    #[pyclass(with(Constructor))]
+    impl PySkeletonBuilder {
+        /// add_joint(name, parent, translation, rotation, scale)：parent
+        /// 传 -1 表示根；rotation 是 [x, y, z, w] 单位四元数，scale 常传
+        /// [1,1,1]。
+        #[pymethod]
+        fn add_joint(
+            &self,
+            name: PyStrRef,
+            parent: PyObjectRef,
+            translation: PyObjectRef,
+            rotation: PyObjectRef,
+            scale: PyObjectRef,
+            vm: &VirtualMachine,
+        ) -> PyResult<()> {
+            let p = i64::try_from_object(vm, parent)?;
+            let n = self.joints.borrow().len();
+            if p >= n as i64 {
+                return Err(vm.new_value_error(format!(
+                    "父索引 {p} 不在已有关节 0..{n} 之内（父必须在子之前）"
+                )));
+            }
+            self.joints.borrow_mut().push(build::Joint {
+                name: name.to_str().unwrap_or("").to_owned(),
+                parent: if p < 0 { None } else { Some(p as usize) },
+                translation: vec3(translation, "translation", vm)?,
+                rotation: vec4(rotation, "rotation", vm)?,
+                scale: vec3(scale, "scale", vm)?,
+            });
+            Ok(())
+        }
+
+        /// count() -> int：已添加关节数。
+        #[pymethod]
+        fn count(&self) -> usize {
+            self.joints.borrow().len()
+        }
+
+        /// to_bytes() -> bytes：骨架资产（可以直接 player_from_bytes）。
+        #[pymethod]
+        fn to_bytes(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let data = build::skeleton_bytes(&self.joints.borrow())
+                .ok_or_else(|| vm.new_value_error("骨架写不出：空骨架 / 父索引越界 / 关节过多"))?;
+            Ok(vm.ctx.new_bytes(data).into())
+        }
+    }
+
+    /// AnimationBuilder —— 逐帧攒动画（每帧一份全关节局部变换），
+    /// to_bytes() 出 .ozz 字节。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "AnimationBuilder", unhashable = true)]
+    pub(crate) struct PyAnimationBuilder {
+        name: String,
+        times: RefCell<Vec<f32>>,
+        frames: RefCell<Vec<Vec<[f32; 10]>>>,
+        joints: RefCell<Option<usize>>,
+    }
+
+    impl std::fmt::Debug for PyAnimationBuilder {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&format!(
+                "AnimationBuilder(<{} frames x {} joints>)",
+                self.times.borrow().len(),
+                self.joints.borrow().unwrap_or(0)
+            ))
+        }
+    }
+
+    #[derive(rustpython_derive::FromArgs)]
+    pub(crate) struct AnimArgs {
+        #[pyarg(any, optional)]
+        name: Option<PyStrRef>,
+    }
+
+    impl Constructor for PyAnimationBuilder {
+        type Args = AnimArgs;
+        fn py_new(_cls: &Py<PyType>, args: Self::Args, _vm: &VirtualMachine) -> PyResult<Self> {
+            Ok(Self {
+                name: args
+                    .name
+                    .and_then(|n| n.to_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                times: RefCell::new(Vec::new()),
+                frames: RefCell::new(Vec::new()),
+                joints: RefCell::new(None),
+            })
+        }
+    }
+
+    #[pyclass(with(Constructor))]
+    impl PyAnimationBuilder {
+        /// add_frame(time, locals)：time 是秒（单调递增），locals 是
+        /// **平铺**的每关节 10 个数 [tx,ty,tz, rx,ry,rz,rw, sx,sy,sz]，
+        /// 关节顺序必须与骨架一致。
+        #[pymethod]
+        fn add_frame(
+            &self,
+            time: ArgIntoFloat,
+            locals: PyObjectRef,
+            vm: &VirtualMachine,
+        ) -> PyResult<()> {
+            let t = time.into_float() as f32;
+            let v = floats(locals, vm)?;
+            if v.len() % 10 != 0 || v.is_empty() {
+                return Err(vm.new_value_error(format!(
+                    "locals 长度要 10 的倍数（每关节 10 个数），收到 {}",
+                    v.len()
+                )));
+            }
+            let n = v.len() / 10;
+            let cur = *self.joints.borrow(); // 借用先结束，下面再取 mut
+            match cur {
+                Some(k) if k != n => {
+                    return Err(vm.new_value_error(format!(
+                        "关节数不一致：前面 {}、这次 {n}",
+                        k
+                    )))
+                }
+                _ => *self.joints.borrow_mut() = Some(n),
+            }
+            self.times.borrow_mut().push(t);
+            self.frames
+                .borrow_mut()
+                .push(v.chunks_exact(10).map(|c| {
+                    let mut a = [0.0f32; 10];
+                    a.copy_from_slice(c);
+                    a
+                }).collect());
+            Ok(())
+        }
+
+        /// count() -> int：已加帧数。
+        #[pymethod]
+        fn count(&self) -> usize {
+            self.times.borrow().len()
+        }
+
+        /// duration() -> float：最后一帧时间（秒）。
+        #[pymethod]
+        fn duration(&self) -> f32 {
+            self.times.borrow().last().copied().unwrap_or(0.0)
+        }
+
+        /// to_bytes() -> bytes：动画资产（可以直接 player_from_bytes）。
+        #[pymethod]
+        fn to_bytes(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let times = self.times.borrow();
+            let frames = self.frames.borrow();
+            let data = build::animation_bytes(&self.name, &times, &frames).ok_or_else(|| {
+                vm.new_value_error("动画写不出：帧数 < 2 / 时间非递增 / 关节数为 0")
+            })?;
+            Ok(vm.ctx.new_bytes(data).into())
         }
     }
 }

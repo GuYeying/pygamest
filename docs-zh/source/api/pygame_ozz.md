@@ -31,7 +31,60 @@
 
 playback 测试资产直构（零资产测试链）。
 
+#### <span class="c-func">player_from_bytes(skeleton_bytes, animation_bytes) -> OzzPlayer</span>
+
+从**内存字节**建会话（`OzzPlayer` 那条要落盘的路径的免盘版）——配
+`SkeletonBuilder` / `AnimationBuilder` 用，资产直接由数据现造：
+
+```python
+skel = sb.to_bytes()
+anim = ab.to_bytes()
+player = pygame_ozz.player_from_bytes(skel, anim)
+```
+
 ## <span class="c-class">类</span>
+
+### <span class="c-class">SkeletonBuilder —— 用数据造骨架</span>
+
+上游 `ozz-animation-rs` 只有读侧（`Skeleton::from_archive`），没有 builder
+/writer，所以本 crate 在 `build.rs` 里按读侧格式反推了写出器：写出来的
+就是标准 `.ozz` 字节，`from_archive` 与 `player_from_bytes` 都认。
+
+#### <span class="c-func">SkeletonBuilder()</span>
+
+空骨架。
+
+#### <span class="c-func">add_joint(name, parent, translation, rotation, scale)</span>
+
+加一根骨。`parent` 传 -1 为根，**父必须在子之前加**（顺序就是骨号）；
+`rotation` 是 `[x, y, z, w]` 单位四元数，`scale` 常传 `[1,1,1]`。
+`pygame_modelparse.mesh()["bones"]` 的 `name/parent/t/r/s` 正好对位。
+
+#### <span class="c-func">count() -> int</span>
+
+已加骨数。
+
+#### <span class="c-func">to_bytes() -> bytes</span>
+
+骨架资产。空骨架、父索引越界或骨过多抛 ValueError。
+
+### <span class="c-class">AnimationBuilder —— 逐帧攒动画</span>
+
+#### <span class="c-func">AnimationBuilder(name="")</span>
+
+#### <span class="c-func">add_frame(time, locals)</span>
+
+一帧：`time` 是秒（首帧请从 0 起），`locals` 是**全骨平铺的 10×骨数**
+个数——每根骨 `t3 r4 s3`，骨序必须与骨架一致（`modelparse.bake()` 的
+`locals` 切片直接喂）。帧数、骨数在 `to_bytes()` 时才校验一致。
+
+#### <span class="c-func">count() -> int</span> / <span class="c-func">duration() -> float</span>
+
+已加帧数 / 最后一帧时间。
+
+#### <span class="c-func">to_bytes() -> bytes</span>
+
+动画资产。骨数前后不一致、帧时间不递增都会抛 ValueError。
 
 ### <span class="c-class">OzzPlayer —— 采样会话</span>
 
