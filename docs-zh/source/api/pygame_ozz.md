@@ -86,6 +86,21 @@ player = pygame_ozz.player_from_bytes(skel, anim)
 
 动画资产。骨数前后不一致、帧时间不递增都会抛 ValueError。
 
+写出时会替你做两件"数据整理"，都不改变每一帧的姿态：
+
+- **时间点归一化**：ozz 的 `ratio`（0..1）是直接和存档里的 timepoints 比大
+  小的（`sampling_job::key_ratio`），中间没有乘时长这一步，所以存档里的
+  timepoints 必须是比例值。`add_frame()` 照旧收秒，归一化在写出时完成；
+  `duration()` 与 `OzzPlayer.duration()` 仍是真实秒数。
+- **四元数半球对齐**：ozz 的插值是 `nlerp`（纯 lerp + 归一，**没有最短路径
+  判断**）。同一根骨相邻两帧若四元数反号（`dot < 0`，`q` 与 `-q` 是同一个
+  旋转的两种写法），插值会走长弧、中途穿过近零长度再归一——姿态表现为
+  "凭空拧一下"。写出时按骨逐帧翻符号，保证 `dot ≥ 0`。
+
+> 注意：`modelparse.bake()` 的 `locals` **不保证**符号连续，反号是烘焙侧的
+> 正常现象（四元数本身就有双覆盖）。要自己做插值的话，先按同样规则掰到同
+> 一个半球，别直接对原始键做 lerp。
+
 ### <span class="c-class">OzzPlayer —— 采样会话</span>
 
 #### <span class="c-func">OzzPlayer(skeleton_path, animation_path)</span>

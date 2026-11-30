@@ -175,6 +175,13 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 采样直接 index out of bounds。
 ```
 
+```{note}
+`locals` 里的四元数是**原样输出**，相邻帧可能反号（`q` 与 `-q` 是同一个
+旋转的两种写法，cesium_man 就有 8 处，最坏 `dot=-0.997`）。直接拿来做
+插值会绕长弧。丢给 `pygame_ozz.AnimationBuilder` 不用管——写出时会自动
+做半球对齐；自己在 Python 里插值则要先按 `dot < 0 就整体取反` 掰一遍。
+```
+
 
 #### <span class="c-func">materials() -> list[dict]</span>
 
@@ -332,4 +339,19 @@ skinned = skinned + (m * vec4<f32>(v.pos, 1.0)).xyz * w;
 
 按键 1-2 换模型、空格暂停、R 重播、ESC 退出；
 `python anim.py 0 0.35 still` 是固定模型号 / 起始进度 / 定格，方便截图回归。
+
+**`check_interp.py` —— 插值自检**。关键帧上逐位吻合，不代表关键帧之间也
+对；ozz 的采样是 `nlerp` + timepoints 查找，错一处整段就飘。这个脚本把
+`bake(0, 600)` 的密集采样当真值，对 41 个比例逐骨比位置和旋转：
+
+```
+[cesium_man]
+  关键帧：骨=21 帧=49 时长=2.0000s 反号键=8 最小 dot=-0.9973
+  插值误差：位置 0.00029（ratio=0.90）  旋转 0.09°（ratio=0.65）
+  结论：通过
+```
+
+位置 < 0.005、旋转 < 1° 就是只剩量化噪声；出现几十度说明插值链路有问题，
+先查 timepoints 有没有归一化、同骨相邻键的四元数有没有反号。
+
 
