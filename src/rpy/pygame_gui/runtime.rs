@@ -1647,7 +1647,7 @@ impl PyUi {
         let (r, g, b) = (args.r, args.g, args.b);
         let a = args.a.unwrap_or(255);
         let out = with_ui(vm, |ui| {
-            let id = egui::Id::new(MEM_ID);
+            let id = egui::Id::unique(MEM_ID);
             let mut color = ui.ctx().data_mut(|d| {
                 d.get_temp::<egui::Color32>(id).unwrap_or_else(|| {
                     egui::Color32::from_rgba_unmultiplied(r, g, b, a)
@@ -1707,7 +1707,7 @@ impl PyUi {
         // 纯文本标签（📅 emoji 在 CJK 注入字体无字形 = tofu 方框——
         // 2026-11-25 用户实锤）
         let label = format!("日期: {y:04}-{m:02}-{d:02}");
-        with_ui(vm, |ui| {
+        let _ = with_ui(vm, |ui| {
             ui.menu_button(label, |inner| {
                 inner.horizontal(|h| {
                     h.add(egui::DragValue::new(&mut y).prefix("年 ").range(1900..=2100));

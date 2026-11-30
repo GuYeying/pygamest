@@ -481,7 +481,7 @@ pub(crate) mod render {
     /// / "bgra8unorm" / ...——自绘管线 format= 对齐用；wasm 浏览器
     /// WebGPU 的 canvas 格式与 native 不同，自建管线须与本口对齐）
     #[pyfunction]
-    fn surface_format(vm: &VirtualMachine) -> PyResult<String> {
+    fn surface_format(_vm: &VirtualMachine) -> PyResult<String> {
         let fmt = starfish_pygame::display::get_screen().color_format();
         Ok(format!("{fmt:?}").to_lowercase())
     }

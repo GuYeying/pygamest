@@ -18,7 +18,7 @@
 门控（不在 default——stable 默认构建不含本模块）；宿主侧
 `cargo +nightly build --features ozz` 激活后 import 可用。
 
-[数据流] `demo_player()` / `Player(skeleton_bytes, animation_bytes)`
+[数据流] `demo_player()` / `OzzPlayer(skeleton_path, animation_path)`
 → `sample(ratio)` → `model_matrices()`（每关节 16 f32 列主矩阵流
 ——引擎蒙皮 mesh draw 面落地后接 GPU；v1 数据出口）。
 
@@ -35,9 +35,10 @@ playback 测试资产直构（零资产测试链）。
 
 ### <span class="c-class">OzzPlayer —— 采样会话</span>
 
-#### <span class="c-func">Player(skeleton_bytes, animation_bytes)</span>
+#### <span class="c-func">OzzPlayer(skeleton_path, animation_path)</span>
 
-从 ozz archive 字节构建（.ozz 二进制——ozz offline 工具导出）。
+从两个 .ozz 文件**路径**构建（skeleton.ozz + animation.ozz——ozz offline
+工具导出）。路径进、对象出：读文件在绑定层闭环，Python 不碰字节。
 
 ##### <span class="c-func">num_joints() -> int</span>
 
@@ -65,9 +66,9 @@ player.sample(t / player.duration())
 返回模型矩阵流（每关节 16 个 f32，列主序——上一次 `sample()` 的
 缓存）。
 
-##### <span class="c-func">joint_positions_xy() -> list[float]</span>
+##### <span class="c-func">joint_positions_xy() -> list[tuple[float, float]]</span>
 
-返回全部关节的世界坐标（x, y 交替平铺）——自投影或自绘用。
+返回全部关节的世界坐标 `[(x, y), ...]`（骨序同上）——自投影或自绘用。
 
 ##### <span class="c-func">joint_parents() -> list[int]</span>
 
@@ -90,3 +91,4 @@ while True:
 
 数据口 `joint_positions_xy()` / `joint_parents()` 支持自投影与自绘。
 完整演示见 `pygame-rs-dev/examples/test_examples/ozz_render_demo.py`。
+

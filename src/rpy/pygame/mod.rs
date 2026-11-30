@@ -9,17 +9,16 @@ use rustpython_derive::pymodule;
 #[pymodule(name = "pygame")]
 pub mod pygame {
     use std::cell::Cell;
-    use crate::rpy::pygame::font::font;
     use crate::rpy::{bridge, args};
     use starfish_pygame::render::{DrawTarget, Surface as SfSurface};
-    use rustpython_derive::{pyclass, FromArgs};
+    use rustpython_derive::{pyclass};
     use rustpython_vm::types::Constructor;
     use rustpython_vm::convert::TryFromObject;
     use rustpython_vm::{
         PyObjectRef, Py, PyObject, PyPayload, PyRef, PyResult, VirtualMachine,
         function::{FuncArgs, PyComparisonValue},
         types::{Comparable, PyComparisonOp, Representable},
-        builtins::{PyModule, PyStr, PyStrRef, PyType},
+        builtins::{PyStr, PyType},
     };
     use starfish_pygame::color::Color as EngineColor;
     use crate::rpy::args::{SfColor, SfPoint, SfRect};
@@ -149,7 +148,7 @@ pub mod pygame {
         /// fill(color)：整面填充（DrawTarget 直通；无返回值——GPU 全帧
         /// present 无脏矩形概念，Rect 门面已退役）
         #[pymethod]
-        fn fill(&self, color: SfColor, vm: &VirtualMachine) -> PyResult<()> {
+        fn fill(&self, color: SfColor, _vm: &VirtualMachine) -> PyResult<()> {
             DrawTarget::fill(&*self.surface, [color.0[0], color.0[1], color.0[2], color.0[3]]);
             Ok(())
         }
@@ -599,7 +598,7 @@ pub mod pygame {
         /// push_quad_corners 直通——角点/uv 各 4 组，uv 归一 0..1）
         #[pymethod]
         fn quad(&self, args: args::QuadCornersArgs, vm: &VirtualMachine) -> PyResult<()> {
-            bridge::with_session(vm, |p| bridge::quad_corners(p, args, vm))?;
+            let _ = bridge::with_session(vm, |p| bridge::quad_corners(p, args, vm))?;
             Ok(())
         }
 
@@ -967,7 +966,7 @@ pub mod pygame {
         /// push_quad_corners 直通）。
         #[pymethod]
         fn quad(&self, args: args::QuadCornersArgs, vm: &VirtualMachine) -> PyResult<()> {
-            bridge::with_mrt_session(vm, |p| bridge::quad_corners(p, args, vm))?;
+            let _ = bridge::with_mrt_session(vm, |p| bridge::quad_corners(p, args, vm))?;
             Ok(())
         }
     }

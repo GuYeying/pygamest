@@ -589,27 +589,6 @@ use std::cell::Cell;
             }
         }
 
-        // ── set_topology 全局口已移除（2026-11-25 定约——拓扑随数据走：
-        //    gen_* 烤入 VertexBuf.topology（线族 Lines/填充族 Triangles），
-        //    开发者经 buf.topology 属性覆写。sticky 全局状态曾致漏复位
-        //    = 后续填充图元被按线段解释的错乱陷阱）──
-
-        /// push 参数（data = VertexBuf | bytes | 扁平 list | [(x,y),...]；
-        /// indices 可选——覆盖 VertexBuf 自带索引）
-        #[derive(FromArgs)]
-        struct PushArgs {
-            f: PyObjectRef,
-            data: PyObjectRef,
-            #[pyarg(named, optional)]
-            indices: Option<Vec<u16>>,
-        }
-
-
-        // ── push 口已删（2026-11-26 用户定夺——one-shot 统一定约：
-        //    transform/color/wireframe 本次是本次、下次是下次各自独立，
-        //    draw_batch 参数自包含即全部语义；旧 push 的 sticky 会话
-        //    读取路径随之移除）──
-
 
         /// 顶点流 → 目标 batch 的**统一渲染核心**（2026-11-27 定约：
         /// draw_batch 与 3D 便捷口共用同一条渲染路径——几何/拓扑/索引
@@ -871,7 +850,7 @@ use std::cell::Cell;
                 glam::vec3(h, h, h),
                 [1.0; 4],
             );
-            let mut buf = geo_to_buf(g);
+            let buf = geo_to_buf(g);
             buf.cull.replace(Some("back".to_owned()));
             Ok(buf)
         }
@@ -1003,7 +982,7 @@ use std::cell::Cell;
                 sv,
                 [1.0; 4],
             );
-            let mut buf = geo_to_buf(g);
+            let buf = geo_to_buf(g);
             buf.cull.replace(Some("back".to_owned()));
             Ok(buf)
         }
@@ -1038,7 +1017,7 @@ use std::cell::Cell;
                 glam::vec3(max[0], max[1], max[2]),
                 [1.0; 4],
             );
-            let mut buf = geo_to_buf(g);
+            let buf = geo_to_buf(g);
             buf.cull.replace(Some("back".to_owned()));
             Ok(buf)
         }
@@ -1085,7 +1064,7 @@ use std::cell::Cell;
                 seg,
                 [1.0; 4],
             );
-            let mut buf = geo_to_buf(g);
+            let buf = geo_to_buf(g);
             buf.cull.replace(Some("back".to_owned()));
             Ok(buf)
         }
@@ -1114,7 +1093,7 @@ use std::cell::Cell;
                 seg,
                 [1.0; 4],
             );
-            let mut buf = geo_to_buf(g);
+            let buf = geo_to_buf(g);
             buf.cull.replace(Some("back".to_owned()));
             Ok(buf)
         }

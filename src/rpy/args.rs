@@ -17,7 +17,6 @@
 
 use rustpython_derive::FromArgs;
 use rustpython_vm::convert::TryFromObject;
-use rustpython_vm::function::ArgIntoFloat;
 use rustpython_vm::{PyObjectRef, PyResult, VirtualMachine};
 
 // ── 提取辅助 ─────────────────────────────────────────────────────
@@ -285,85 +284,7 @@ pub(crate) struct QuadCornersArgs {
     pub(crate) color: SfColor,
 }
 
-// ── draw 族收参结构体（签名契约源 = bridge.rs 的注册名）─────────
 
-#[derive(FromArgs)]
-pub(crate) struct DrawRectArgs {
-    #[pyarg(any)]
-    pub(crate) color: SfColor,
-    #[pyarg(any)]
-    pub(crate) rect: SfRect,
-    /// 缺省 0 = 填充（pygame draw.rect 惯例）
-    #[pyarg(any, optional)]
-    pub(crate) width: Option<i32>,
-}
-
-#[derive(FromArgs)]
-pub(crate) struct DrawCircleArgs {
-    #[pyarg(any)]
-    pub(crate) color: SfColor,
-    #[pyarg(any)]
-    pub(crate) center: SfPoint,
-    #[pyarg(any)]
-    pub(crate) radius: i32,
-    /// 缺省 0 = 填充（pygame draw.circle 惯例）
-    #[pyarg(any, optional)]
-    pub(crate) width: Option<i32>,
-}
-
-#[derive(FromArgs)]
-pub(crate) struct DrawLineArgs {
-    #[pyarg(any)]
-    pub(crate) color: SfColor,
-    #[pyarg(any)]
-    pub(crate) start: SfPoint,
-    #[pyarg(any)]
-    pub(crate) end: SfPoint,
-    /// 缺省 1（pygame draw.line 惯例）。width 已全程透传至 starfish；
-    /// starfish v1 的 line 渲染恒 1px（`draw.rs` `let _ = width`），
-    /// 加粗随其后续版本落地
-    #[pyarg(any, optional)]
-    pub(crate) width: Option<i32>,
-}
-
-#[derive(FromArgs)]
-pub(crate) struct DrawPolygonArgs {
-    #[pyarg(any)]
-    pub(crate) color: SfColor,
-    #[pyarg(any)]
-    pub(crate) points: SfPoints,
-    /// 缺省 0 = 填充（pygame draw.polygon 惯例）
-    #[pyarg(any, optional)]
-    pub(crate) width: Option<i32>,
-}
-
-#[derive(FromArgs)]
-pub(crate) struct DrawEllipseArgs {
-    #[pyarg(any)]
-    pub(crate) color: SfColor,
-    #[pyarg(any)]
-    pub(crate) rect: SfRect,
-    /// 缺省 0 = 填充（pygame draw.ellipse 惯例）
-    #[pyarg(any, optional)]
-    pub(crate) width: Option<i32>,
-}
-
-#[derive(FromArgs)]
-pub(crate) struct DrawArcArgs {
-    #[pyarg(any)]
-    pub(crate) color: SfColor,
-    #[pyarg(any)]
-    pub(crate) rect: SfRect,
-    /// 起始角（**弧度制**，0 = +x 方向——pygame draw.arc 语义）
-    #[pyarg(any)]
-    pub(crate) start_angle: ArgIntoFloat,
-    /// 终止角（弧度制，向正角方向扫到）
-    #[pyarg(any)]
-    pub(crate) stop_angle: ArgIntoFloat,
-    /// v1 恒 1px（starfish arc 描边简化，宽度收下不生效）；缺省 1
-    #[pyarg(any, optional)]
-    pub(crate) width: Option<i32>,
-}
 
 #[derive(FromArgs)]
 pub(crate) struct FillArgs {
