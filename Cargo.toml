@@ -1,6 +1,6 @@
 [package]
 name = "pygamest"
-version = "0.3.99"
+version = "0.3.100"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "starfish 的 Python 绑定层：RustPython 内嵌壳 + pygame 绑定面（独立 crate，starfish 本体零 Python 资产）"
@@ -54,6 +54,12 @@ fluid = ["dep:salva3d", "dep:nalgebra035"]
 # 玩法配套：体素编辑 + 渲染数组出口；物理/渲染照旧走 physics3d +
 # mesh_builder，本模块只供数）
 voxel = ["dep:voxelis", "dep:glam_v29", "dep:parking_lot_v12"]
+# modelparse = 3D 模型解析（polysmelt 0.23——glTF 为中枢：60+ 格式
+# 读成一份 glTF 2.0 Document，再吐 GLB / 平面三角面数组；本模块
+# 只供数不渲染，纯 Rust，MIT-0 AND MIT。只开常用格式轴
+# minimal（gltf/obj/stl/ply/…）+ fbx + dae；usd/skp 会拉
+# openusd 等重依赖，按需再加）
+modelparse = ["dep:polysmelt"]
 # tilemap = Tiled 编辑器地图解析（tiled 0.16——TMX/TSX 格式标准；
 # 层/图集/瓦片数据出口 + per-layer quad/UV 渲染数组，着色器分层
 # 渲染配套：每层一 mesh 一 pipeline 按层序 draw）
@@ -101,6 +107,9 @@ parking_lot_v12 = { package = "parking_lot", version = "0.12.3", optional = true
 # tiled（registry crate 0.16.0——Tiled 编辑器 TMX 解析标准；
 # ResourceReader trait 闭包 blanket impl 接 sfx::read_block 密文链）
 tiled = { version = "0.16.0", default-features = false, optional = true }
+# polysmelt（registry crate 0.23——60+ 格式 → glTF 2.0；MIT-0 AND MIT。
+# default 含 usd/skp/draco 等重依赖，这里只取常用格式轴）
+polysmelt = { version = "0.23", default-features = false, features = ["minimal", "fbx", "dae"], optional = true }
 # salva3d / salva2d（registry crate 0.11.0——SPH 粒子流体 DFSPH 求解器；
 # 同一 src 的 dim3/dim2 编译形态；rapier3d/rapier2d 0.36.1 均与 lock
 # 精确匹配——官方 coupling 通路直接可用）

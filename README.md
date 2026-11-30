@@ -163,6 +163,7 @@ img2 = pygame.image.load_from_bytes(data)            # sync 字节构造（无�
 | `pygame_gui` | egui 对接（OOP 门面 `UiBase`：`t.draw_ui(panel)` + `egui.event(e)` 显式喂事件 + 嵌套布局 with 语法） |
 | `pygame_physics` | Rapier 原生词汇物理（`PhysicsWorld` / `RigidBodyBuilder`，`t.draw_debug` 调试线） |
 | `pygame_spine` `pygame_ozz` `pygame_live2d` | 三动画库（2D 骨骼 / 3D 骨骼 / Cubism——路径进对象出，独立 crate 轴） |
+| `pygame_voxel` `pygame_tilemap` `pygame_modelparse` | 内容管线三件套（稀疏体素 / Tiled 地图 / 60+ 模型格式统一解析成 glTF——只出数据，渲染自理） |
 | `pygame.next_frame` `pygame.tasks` `pygame.io.payload_list` | 帧桥 / 微调度（spawn·gather·sleep_frames）/ 分发清单 |
 
 UI 与物理示例（pygamest-dev/examples/egui_test.py、rapier_test.py）：

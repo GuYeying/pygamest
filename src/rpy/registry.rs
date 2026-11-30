@@ -35,6 +35,9 @@ use crate::rpy::pygame_ozz;
 
 #[cfg(feature = "voxel")]
 use crate::rpy::pygame_voxel;
+#[cfg(feature = "modelparse")]
+use crate::rpy::pygame_modelparse;
+
 
 #[cfg(feature = "tilemap")]
 use crate::rpy::pygame_tilemap;
@@ -143,6 +146,15 @@ fn try_install(vm: &VirtualMachine) -> Result<(), String> {
         &sys_modules,
         pygame_voxel::module_def(&vm.ctx),
         "pygame_voxel",
+    )?;
+    // pygame_modelparse = 3D 模型解析（polysmelt 适配——路径进、
+    // 顶点/索引数组出；独立顶层模块）
+    #[cfg(feature = "modelparse")]
+    mount_top(
+        vm,
+        &sys_modules,
+        pygame_modelparse::module_def(&vm.ctx),
+        "pygame_modelparse",
     )?;
     // pygame_tilemap = Tiled 编辑器地图（tiled 0.16 适配——TMX 解析 +
     // per-layer 渲染数组，着色器分层渲染配套）

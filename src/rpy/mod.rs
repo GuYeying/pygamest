@@ -39,6 +39,9 @@ pub mod pygame_ozz;
 // pygame_voxel = 稀疏体素八叉树（voxelis 25.4.0 适配——MC 类玩法供数）
 #[cfg(feature = "voxel")]
 pub mod pygame_voxel;
+// pygame_modelparse = 3D 模型解析（polysmelt 0.23 适配——路径进、数组出）
+#[cfg(feature = "modelparse")]
+pub mod pygame_modelparse;
 // pygame_tilemap = Tiled 编辑器地图（tiled 0.16 适配——分层渲染供数）
 #[cfg(feature = "tilemap")]
 pub mod pygame_tilemap;
