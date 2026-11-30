@@ -1,5 +1,5 @@
 //! pygame_tilemap —— Tiled 编辑器地图绑定（独立顶层 Python 模块：
-//! `import pygame_tilemap` 直达；pygame_voxelis 同范式）。
+//! `import pygame_tilemap` 直达；pygame_voxel 同范式）。
 //!
 //! 上游 = tiled crate（0.16.0，MIT）——TMX/TSX 格式标准解析（Tiled
 //! Map Editor 行业格式：多层 tile 层 + 图集 tileset + 对象层）。经

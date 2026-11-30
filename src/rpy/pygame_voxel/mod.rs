@@ -1,5 +1,5 @@
-//! pygame_voxelis —— 稀疏体素八叉树绑定（独立顶层 Python 模块：
-//! `import pygame_voxelis` 直达；pygame_spine/pygame_ozz 同范式）。
+//! pygame_voxel —— 稀疏体素八叉树绑定（独立顶层 Python 模块：
+//! `import pygame_voxel` 直达；pygame_spine/pygame_ozz 同范式）。
 //!
 //! 上游 = voxelis crate（25.4.0，MPL/Apache 双许可）——VoxModel 分块
 //! 体素树：chunk（VoxChunk，八叉树 VoxTree 承载）按 HashMap 稀疏分布，
@@ -29,10 +29,10 @@ use rustpython_vm::{
 use std::cell::RefCell;
 use std::sync::Arc;
 
-pub(crate) use self::pygame_voxelis::module_def;
+pub(crate) use self::pygame_voxel::module_def;
 
-#[pymodule(name = "pygame_voxelis")]
-pub mod pygame_voxelis {
+#[pymodule(name = "pygame_voxel")]
+pub mod pygame_voxel {
     use glam_v29::{IVec3, Vec3};
     use rustpython_derive::{pyclass, FromArgs};
     use rustpython_vm::{
@@ -55,7 +55,7 @@ pub mod pygame_voxelis {
     /// chunk 按需创建（HashMap 稀疏——写哪建哪，clear 后归零）。
     #[derive(PyPayload)]
     #[pyattr]
-    #[pyclass(module = "pygame_voxelis", name = "VoxWorld", unhashable = true)]
+    #[pyclass(module = "pygame_voxel", name = "VoxWorld", unhashable = true)]
     pub(crate) struct PyVoxWorld {
         pub(crate) model: RefCell<VoxModel>,
         /// interner Arc（构造时从 model clone 持有——共享同一数据，编辑

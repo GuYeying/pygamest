@@ -29,7 +29,7 @@ pygame-rs-dev/       # 开发解释器 pygamest-dev + examples/（78 案例）+ 
 
 | 产物 | 命令 |
 |---|---|
-| 桌面开发解释器 | `pygame-rs-dev: cargo +nightly build --features voxelis`（MC 类案例；spine/live2d 按需追加） |
+| 桌面开发解释器 | `pygame-rs-dev: cargo +nightly build --features voxel`（MC 类案例；spine/live2d 按需追加） |
 | wasm | `pygame-rs-dev/web: python build.py`（产物 web/pkg；大文件资产预置 build.py） |
 | Android APK | dev 仓 android_host（NDK；产物重编后须真机复测） |
 
@@ -46,7 +46,7 @@ pygame-rs-dev/       # 开发解释器 pygamest-dev + examples/（78 案例）+ 
 - **模块**：display/event/key/mouse/font/image/mixer/time/draw/gfxdraw/math/
   rect/sprite/transform/mask/sndarray/touch/gamepad/net/permission/version +
   引擎扩展 `render`(GPU 管线) `pygame_gui`(egui) `pygame_physics`(rapier 2d/3d)
-  `pygame_voxelis`(稀疏体素) `pygame_tilemap/spine/ozz/live2d` `io` `tasks` `video` `dialog`
+  `pygame_voxel`(稀疏体素) `pygame_tilemap/spine/ozz/live2d` `io` `tasks` `video` `dialog`
   + **stdlite 批次** `parse`(json/toml) `random`(确定性流) `ds`(堆/有序表/并查集)
   `codec`(sha256/zlib/base64)（math 已含标量补全 exp/log/pi…）。
 - **net 定约（2026-11-24 用户定夺）**：保持基础 socket 面（TCP connect/
@@ -196,7 +196,7 @@ pygame-rs-dev/       # 开发解释器 pygamest-dev + examples/（78 案例）+ 
 
 - `web/*.py` 是 examples 的**分发副本**——改案例后必须 `cp examples/X.py web/`
   （build.py 自动同步挂账；忘 cp = 用户看到旧行为）。
-- **feature 门控**：`pygame_voxelis`（--features voxelis）、`fluid`（FluidWorld——
+- **feature 门控**：`pygame_voxel`（--features voxel）、`fluid`（FluidWorld——
   缺失按 F2 即 AttributeError 崩脚本）、spine/live2d——案例调缺失模块先查
   构建特性，别只看代码。
 

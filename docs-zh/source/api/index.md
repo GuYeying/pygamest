@@ -29,6 +29,6 @@ pygame_physics <pygame_physics>
 pygame_spine <pygame_spine>
 pygame_ozz <pygame_ozz>
 pygame_live2d <pygame_live2d>
-pygame_voxelis <pygame_voxelis>
+pygame_voxel <pygame_voxel>
 pygame_tilemap <pygame_tilemap>
 ```

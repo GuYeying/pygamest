@@ -1,16 +1,16 @@
-# pygame_voxelis
+# pygame_voxel
 
 ```{warning}
-⚠️ **使用前必读**：本模块**编译默认不含**——feature `voxelis` 门控。
-构建：`cargo build --features voxelis`（stable 可），否则
-`import pygame_voxelis` 即 ImportError。
+⚠️ **使用前必读**：本模块**编译默认不含**——feature `voxel` 门控。
+构建：`cargo build --features voxel`（stable 可），否则
+`import pygame_voxel` 即 ImportError。
 ```
 
 稀疏体素八叉树绑定——上游
 [voxelis](https://crates.io/crates/voxelis)（25.4.0，MPL/Apache 双许可）
 ——VoxModel 分块体素树（chunk 八叉树 VoxTree 承载 + VoxInterner 去重
 存储），MC 类玩法供数：体素编辑 + 内建 mesh 数组出口。**独立顶层
-Python 模块**（`import pygame_voxelis` 直达）。
+Python 模块**（`import pygame_voxel` 直达）。
 
 ```{note}
 **模块分工**：本模块只提供数据，不包含渲染与物理——渲染走

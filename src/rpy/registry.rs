@@ -33,8 +33,8 @@ use crate::rpy::pygame_live2d;
 #[cfg(feature = "ozz")]
 use crate::rpy::pygame_ozz;
 
-#[cfg(feature = "voxelis")]
-use crate::rpy::pygame_voxelis;
+#[cfg(feature = "voxel")]
+use crate::rpy::pygame_voxel;
 
 #[cfg(feature = "tilemap")]
 use crate::rpy::pygame_tilemap;
@@ -135,14 +135,14 @@ fn try_install(vm: &VirtualMachine) -> Result<(), String> {
     // pygame_ozz = 3D 骨骼动画（阶段 4 独立顶层模块；nightly 专属）
     #[cfg(feature = "ozz")]
     mount_top(vm, &sys_modules, pygame_ozz::module_def(&vm.ctx), "pygame_ozz")?;
-    // pygame_voxelis = 稀疏体素八叉树（voxelis 适配——MC 类玩法供数；
+    // pygame_voxel = 稀疏体素八叉树（voxelis 适配——MC 类玩法供数；
     // 独立顶层模块）
-    #[cfg(feature = "voxelis")]
+    #[cfg(feature = "voxel")]
     mount_top(
         vm,
         &sys_modules,
-        pygame_voxelis::module_def(&vm.ctx),
-        "pygame_voxelis",
+        pygame_voxel::module_def(&vm.ctx),
+        "pygame_voxel",
     )?;
     // pygame_tilemap = Tiled 编辑器地图（tiled 0.16 适配——TMX 解析 +
     // per-layer 渲染数组，着色器分层渲染配套）

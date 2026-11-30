@@ -36,9 +36,9 @@ pub mod pygame_live2d;
 // pygame_ozz = 3D 骨骼动画（ozz-animation-rs 适配；nightly 专属——阶段 4）
 #[cfg(feature = "ozz")]
 pub mod pygame_ozz;
-// pygame_voxelis = 稀疏体素八叉树（voxelis 25.4.0 适配——MC 类玩法供数）
-#[cfg(feature = "voxelis")]
-pub mod pygame_voxelis;
+// pygame_voxel = 稀疏体素八叉树（voxelis 25.4.0 适配——MC 类玩法供数）
+#[cfg(feature = "voxel")]
+pub mod pygame_voxel;
 // pygame_tilemap = Tiled 编辑器地图（tiled 0.16 适配——分层渲染供数）
 #[cfg(feature = "tilemap")]
 pub mod pygame_tilemap;

@@ -50,10 +50,10 @@ ozz = ["dep:pygame_ozz"]
 fluid3d = ["fluid"]
 fluid2d = ["dep:salva2d", "dep:nalgebra035"]
 fluid = ["dep:salva3d", "dep:nalgebra035"]
-# voxelis = 稀疏体素八叉树（VoxModel 数据 + 内建 mesh 生成——MC 类
+# voxel = 稀疏体素八叉树（VoxModel 数据 + 内建 mesh 生成——MC 类
 # 玩法配套：体素编辑 + 渲染数组出口；物理/渲染照旧走 physics3d +
 # mesh_builder，本模块只供数）
-voxelis = ["dep:voxelis", "dep:glam_v29", "dep:parking_lot_v12"]
+voxel = ["dep:voxelis", "dep:glam_v29", "dep:parking_lot_v12"]
 # tilemap = Tiled 编辑器地图解析（tiled 0.16——TMX/TSX 格式标准；
 # 层/图集/瓦片数据出口 + per-layer quad/UV 渲染数组，着色器分层
 # 渲染配套：每层一 mesh 一 pipeline 按层序 draw）
