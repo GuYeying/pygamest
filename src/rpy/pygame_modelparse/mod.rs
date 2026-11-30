@@ -77,9 +77,10 @@ pub mod pygame_modelparse {
 
         /// mesh() -> dict：默认场景**静态姿态**展平成一份三角面
         /// （节点变换/实例/morph/skin 全部烘进去）后的数组：
-        /// positions/normals/uvs 为 f32 平铺、indices 为 u32 索引，
-        /// 多 primitive 已按顶点基址重新编号并拼接。不绘制任何面时
-        /// 抛 ValueError。
+        /// positions/normals/uvs/colors 为 f32 平铺、indices 为 u32 索引，
+        /// 多 primitive 已按顶点基址重新编号并拼接；groups 给出每个
+        /// primitive 的索引区间与材质号（分材质绘制用）。不绘制任何面
+        /// 时抛 ValueError。
         #[pymethod]
         fn mesh(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
             let m = self
@@ -91,9 +92,12 @@ pub mod pygame_modelparse {
             let mut positions: Vec<f32> = Vec::new();
             let mut normals: Vec<f32> = Vec::new();
             let mut uvs: Vec<f32> = Vec::new();
+            let mut colors: Vec<f32> = Vec::new();
             let mut indices: Vec<u32> = Vec::new();
+            let mut groups: Vec<PyObjectRef> = Vec::new();
             for p in &m.prims {
                 let base = (positions.len() / 3) as u32;
+                let idx_start = indices.len() as i64;
                 positions.extend(p.positions.iter().flat_map(|v| v.iter().copied()));
                 if p.normals.len() == p.positions.len() {
                     normals.extend(p.normals.iter().flat_map(|v| v.iter().copied()));
@@ -105,7 +109,29 @@ pub mod pygame_modelparse {
                 } else {
                     uvs.extend(std::iter::repeat(0.0f32).take(p.positions.len() * 2));
                 }
+                // 顶点色只取 rgb（alpha 走材质 alpha）；源里没有就补 1（不影响乘法）
+                if p.colors.len() == p.positions.len() {
+                    for c in &p.colors {
+                        colors.extend_from_slice(&c[..3]);
+                    }
+                } else {
+                    colors.extend(std::iter::repeat(1.0f32).take(p.positions.len() * 3));
+                }
                 indices.extend(p.indices.iter().map(|i| i + base));
+
+                let g = vm.ctx.new_dict();
+                let pairs: [(&str, PyObjectRef); 5] = [
+                    ("material", vm.ctx.new_int(p.material as i64).into()),
+                    ("index_start", vm.ctx.new_int(idx_start).into()),
+                    ("index_count", vm.ctx.new_int(p.indices.len() as i64).into()),
+                    ("vertex_start", vm.ctx.new_int(base as i64).into()),
+                    ("vertex_count", vm.ctx.new_int(p.positions.len() as i64).into()),
+                ];
+                for (k, v) in pairs {
+                    g.set_item(k, v, vm)
+                        .map_err(|e| vm.new_runtime_error(format!("字典写入 {k} 失败: {e:?}")))?;
+                }
+                groups.push(g.into());
             }
 
             let d = vm.ctx.new_dict();
@@ -117,6 +143,7 @@ pub mod pygame_modelparse {
             set("positions", floats(vm, positions.iter()))?;
             set("normals", floats(vm, normals.iter()))?;
             set("uvs", floats(vm, uvs.iter()))?;
+            set("colors", floats(vm, colors.iter()))?;
             set(
                 "indices",
                 vm.ctx
@@ -130,7 +157,101 @@ pub mod pygame_modelparse {
             )?;
             set("prims", vm.ctx.new_int(m.prims.len() as i64).into())?;
             set("vertices", vm.ctx.new_int((positions.len() / 3) as i64).into())?;
+            set("groups", vm.ctx.new_list(groups).into())?;
+            set("materials", vm.ctx.new_int(m.materials.len() as i64).into())?;
             Ok(d.into())
+        }
+
+        /// materials() -> list[dict]：材质表（glTF 金属-粗糙度模型）。
+        /// 每项：name / color[4]（线性 RGBA）/ metallic / roughness /
+        /// double_sided / alpha_cutoff（无则 -1）/ unlit /
+        /// color_image·normal_image·metallic_roughness_image·
+        /// occlusion_image（贴图号，指向 images()，无则 -1）。
+        #[pymethod]
+        fn materials(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let m = self
+                .doc
+                .flatten(Pose::Rest)
+                .map_err(|e| vm.new_value_error(format!("展平失败: {e:?}")))?
+                .ok_or_else(|| vm.new_value_error("该模型不绘制任何三角面（空场景？）"))?;
+
+            let d_err = |e: rustpython_vm::builtins::PyBaseExceptionRef| {
+                vm.new_runtime_error(format!("字典写入失败: {e:?}"))
+            };
+            let mut out: Vec<PyObjectRef> = Vec::with_capacity(m.materials.len());
+            for mat in &m.materials {
+                let d = vm.ctx.new_dict();
+                let tex = |i: Option<usize>| -> PyObjectRef {
+                    vm.ctx.new_int(i.map(|v| v as i64).unwrap_or(-1)).into()
+                };
+                d.set_item("name", vm.ctx.new_str(mat.name.as_str()).into(), vm)
+                    .map_err(d_err)?;
+                d.set_item("color", floats(vm, mat.color.iter()), vm)
+                    .map_err(d_err)?;
+                d.set_item("metallic", vm.ctx.new_float(mat.metallic as f64).into(), vm)
+                    .map_err(d_err)?;
+                d.set_item("roughness", vm.ctx.new_float(mat.roughness as f64).into(), vm)
+                    .map_err(d_err)?;
+                d.set_item(
+                    "double_sided",
+                    vm.ctx.new_bool(mat.double_sided).into(),
+                    vm,
+                )
+                .map_err(d_err)?;
+                d.set_item(
+                    "alpha_cutoff",
+                    vm.ctx
+                        .new_float(mat.alpha_cutoff.map(|v| v as f64).unwrap_or(-1.0))
+                        .into(),
+                    vm,
+                )
+                .map_err(d_err)?;
+                d.set_item("unlit", vm.ctx.new_bool(mat.unlit).into(), vm)
+                    .map_err(d_err)?;
+                d.set_item("emissive", floats(vm, mat.emissive.iter()), vm)
+                    .map_err(d_err)?;
+                d.set_item("color_image", tex(mat.color_image), vm)
+                    .map_err(d_err)?;
+                d.set_item("normal_image", tex(mat.normal_image), vm)
+                    .map_err(d_err)?;
+                d.set_item(
+                    "metallic_roughness_image",
+                    tex(mat.metallic_roughness_image),
+                    vm,
+                )
+                .map_err(d_err)?;
+                d.set_item("occlusion_image", tex(mat.occlusion_image), vm)
+                    .map_err(d_err)?;
+                out.push(d.into());
+            }
+            Ok(vm.ctx.new_list(out).into())
+        }
+
+        /// images() -> list[dict]：材质引用的贴图，每项 {mime, data}——
+        /// data 是 PNG/JPEG 原字节（可直接
+        /// `pygame.image.load_from_bytes(data)`）。展平后才有的贴图
+        /// （内嵌/外部文件都已读进文档）都在这里。
+        #[pymethod]
+        fn images(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let m = self
+                .doc
+                .flatten(Pose::Rest)
+                .map_err(|e| vm.new_value_error(format!("展平失败: {e:?}")))?
+                .ok_or_else(|| vm.new_value_error("该模型不绘制任何三角面（空场景？）"))?;
+
+            let d_err = |e: rustpython_vm::builtins::PyBaseExceptionRef| {
+                vm.new_runtime_error(format!("字典写入失败: {e:?}"))
+            };
+            let mut out: Vec<PyObjectRef> = Vec::with_capacity(m.images.len());
+            for img in &m.images {
+                let d = vm.ctx.new_dict();
+                d.set_item("mime", vm.ctx.new_str(img.mime).into(), vm)
+                    .map_err(d_err)?;
+                d.set_item("data", vm.ctx.new_bytes(img.bytes.to_vec()).into(), vm)
+                    .map_err(d_err)?;
+                out.push(d.into());
+            }
+            Ok(vm.ctx.new_list(out).into())
         }
 
         /// vertices() -> int：展平后的顶点数（含展平开销，一次算清）。
