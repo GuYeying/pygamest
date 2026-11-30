@@ -35,7 +35,8 @@ use rapier_starfish_debug::dim3::prelude::{
     MotorModel as SfMotorModel3, MultibodyJointHandle,
     Pose as SfPose3, PrismaticJointBuilder as SfPrismaticJointBuilder3, QueryFilter,
     Ray as SfRay3, RevoluteJointBuilder as SfRevoluteJointBuilder3,
-    RigidBodyBuilder as SfRigidBodyBuilder, RigidBodyHandle,
+    RigidBodyBuilder as SfRigidBodyBuilder, RigidBodyActivation as SfRigidBodyActivation,
+    RigidBodyHandle,
     RigidBodyType as SfRigidBodyType3, RopeJointBuilder as SfRopeJointBuilder3,
     ShapeCastOptions as SfShapeCastOptions3, SoftBodyBuilder as SfSoftBodyBuilder3,
     SoftBodyHandle, SphericalJointBuilder as SfSphericalJointBuilder3,
@@ -2773,6 +2774,106 @@ impl PyPhysicsWorld3D {
             .get(unpack_body(body_handle))
             .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
         Ok(body.is_ccd_enabled())
+    }
+
+    /// set_linear_damping(body_handle, damping)：运行时改线性阻尼
+    /// （0 = 无衰减；0.1 像空气阻力缓慢减速；1.0+ 像稠流体很快停）
+    #[pymethod]
+    fn set_linear_damping(
+        &self,
+        body_handle: u64,
+        damping: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.set_linear_damping(damping.into_float() as f32);
+        Ok(())
+    }
+
+    /// linear_damping(body_handle) -> float
+    #[pymethod]
+    fn linear_damping(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<f64> {
+        let w = self.inner.borrow();
+        let body = w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        Ok(body.linear_damping() as f64)
+    }
+
+    /// set_angular_damping(body_handle, damping)：运行时改角阻尼（自旋衰减）
+    #[pymethod]
+    fn set_angular_damping(
+        &self,
+        body_handle: u64,
+        damping: ArgIntoFloat,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        body.set_angular_damping(damping.into_float() as f32);
+        Ok(())
+    }
+
+    /// angular_damping(body_handle) -> float
+    #[pymethod]
+    fn angular_damping(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<f64> {
+        let w = self.inner.borrow();
+        let body = w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        Ok(body.angular_damping() as f64)
+    }
+
+    /// set_can_sleep(body_handle, enabled)：运行时开关休眠
+    /// （rapier 用阈值实现：关掉 = 两个休眠阈值置 -1，永不入睡）
+    #[pymethod]
+    fn set_can_sleep(
+        &self,
+        body_handle: u64,
+        enabled: bool,
+        vm: &VirtualMachine,
+    ) -> PyResult<()> {
+        let mut w = self.inner.borrow_mut();
+        let body = w
+            .get()
+            .bodies
+            .get_mut(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        let act = body.activation_mut();
+        if enabled {
+            act.normalized_linear_threshold =
+                SfRigidBodyActivation::default_normalized_linear_threshold();
+            act.angular_threshold = SfRigidBodyActivation::default_angular_threshold();
+        } else {
+            act.normalized_linear_threshold = -1.0;
+            act.angular_threshold = -1.0;
+        }
+        Ok(())
+    }
+
+    /// can_sleep(body_handle) -> bool
+    #[pymethod]
+    fn can_sleep(&self, body_handle: u64, vm: &VirtualMachine) -> PyResult<bool> {
+        let w = self.inner.borrow();
+        let body = w
+            .get_ref()
+            .bodies
+            .get(unpack_body(body_handle))
+            .ok_or_else(|| vm.new_value_error("无效的 body handle"))?;
+        Ok(body.activation().normalized_linear_threshold >= 0.0)
     }
 
     /// sleep(body_handle)：立即置休眠（静物凑一批省算力）

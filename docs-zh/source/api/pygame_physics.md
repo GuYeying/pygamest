@@ -402,6 +402,23 @@ world.add_collider(body, ColliderBuilder("ball", radius=0.25, translation=(0.0, 
 
 运行时开关连续碰撞检测（子弹/高速碎片）。
 
+##### <span class="c-func">set_linear_damping(h, damping)</span> / <span class="c-func">linear_damping(h) -> float</span>
+
+运行时改线性阻尼（建体参数 `linear_damping=` 的运行期版本，下一步积分
+生效）。`0` = 太空/无衰减；`0.1` 像空气阻力缓慢减速；`1.0` 起很快停
+（速度按 `v·e^(-damping·t)` 衰减）。
+
+##### <span class="c-func">set_angular_damping(h, damping)</span> / <span class="c-func">angular_damping(h) -> float</span>
+
+运行时改角阻尼（自旋衰减；球在地面滚动 rapier 无滚动阻力，想让它停
+就靠这个）。
+
+##### <span class="c-func">set_can_sleep(h, enabled)</span> / <span class="c-func">can_sleep(h) -> bool</span>
+
+运行时开关休眠（建体参数 `can_sleep=` 的运行期版本）。rapier 用阈值
+实现：关掉 = 线性/角休眠阈值置 `-1`，该体永不入睡（持续受到微小力的
+浮空/贴地体不被休眠吞掉）。
+
 ##### <span class="c-func">sleep(h)</span>
 
 立即置休眠（静物凑一批省算力）。
@@ -803,7 +820,8 @@ Surface = flush 收口 / 画中画物理动画）。每帧一次。**相机域�
   `mass` / `gravity_scale` / `set_gravity_scale` / `set_body_type` /
   `set_locked_axes` / `set_next_kinematic_translation` /
   `set_next_kinematic_rotation` / `set_ccd_enabled` / `is_ccd_enabled` /
-  `sleep`
+  `set_linear_damping` / `linear_damping` / `set_angular_damping` /
+  `angular_damping` / `set_can_sleep` / `can_sleep` / `sleep`
 - 碰撞体运行时：`set_collider_friction` / `set_collider_restitution` /
   `set_collider_density` / `set_collider_sensor` / `is_sensor` /
   `collider_translation` / `collider_rotation(handle) -> (x, y, z, w)` /
@@ -834,6 +852,27 @@ Surface = flush 收口 / 画中画物理动画）。每帧一次。**相机域�
   `set_solver_iterations(n)` / `set_voxel(collider, i, j, k, add)`
 - 事件：`drain_events()` / `drain_force_events()` /
   `set_collider_groups(handle, memberships, filter)`
+
+#### <span class="c-func">set_linear_damping(h, damping)</span> / <span class="c-func">linear_damping(h) -> float</span>
+
+3D 运行时改线性阻尼（建体参数 `linear_damping=` 的运行期版本，下一步
+积分生效；速度按 `v·e^(-damping·t)` 衰减）。`0` = 真空/无衰减，抛射物
+常配 `0.02~0.1` 模拟空气阻力，`1.0` 起落地即停。
+
+#### <span class="c-func">set_angular_damping(h, damping)</span> / <span class="c-func">angular_damping(h) -> float</span>
+
+3D 运行时改角阻尼（自旋衰减）——翻滚的箱子/球想让它停下靠这个
+（rapier 没有滚动阻力，阻尼是自旋唯一的减速源）。
+
+#### <span class="c-func">set_can_sleep(h, enabled)</span> / <span class="c-func">can_sleep(h) -> bool</span>
+
+3D 运行时开关休眠，阈值语义与 2D 一致（关掉 = 线性/角休眠阈值置
+`-1`，永不入睡）。上百个近静止体的场景让它们尽快入睡是省算力的主要
+手段；反过来，持续受微小力的浮空体要关掉休眠，否则会原地"冻住"。
+
+#### <span class="c-func">sleep(h)</span>
+
+立即置休眠（3D 同语义：静物凑一批省算力，下一次受力/被碰自动唤醒）。
 
 ##### <span class="c-func">create_joint(kind, body1, body2, ...) -> int</span>
 
