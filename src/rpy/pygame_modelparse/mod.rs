@@ -15,7 +15,8 @@
 //! 绑定面（对齐 pygame_spine 的"路径进对象出"）：
 //! - load(path) / load_bytes(data, name) -> Model
 //! - Model.source_info()/format()/triangles()/vertices()
-//! - Model.mesh() -> dict{positions/normals/uvs/indices/prims}
+//! - Model.mesh(arrays=True, layout=None) -> dict{positions/normals/uvs/
+//!   indices/prims/bones/bounds}（layout 给了再加 vertex_bytes/index_bytes）
 //! - Model.glb() -> bytes、Model.save_glb(path) -> int（字节数）
 //! - Model.json() -> str（glTF JSON 原文）
 
@@ -39,21 +40,16 @@ pub mod pygame_modelparse {
         pub(crate) fps: Option<PyObjectRef>,
     }
 
-    /// vertex_bytes 收参（layout = 属性名列表）
-    #[derive(FromArgs)]
-    pub(crate) struct LayoutArgs {
-        #[pyarg(any, optional)]
-        pub(crate) layout: Option<PyObjectRef>,
-    }
-
-    /// mesh 收参（arrays=False 时不造扁平数组，只给元数据）
+    /// mesh 收参（arrays=False 不造扁平数组；layout 给了就顺带出 GPU 字节）
     #[derive(FromArgs)]
     pub(crate) struct MeshArgs {
         #[pyarg(any, optional)]
         pub(crate) arrays: Option<bool>,
+        #[pyarg(any, optional)]
+        pub(crate) layout: Option<PyObjectRef>,
     }
 
-    /// vertex_bytes 的顶点属性语义
+    /// layout 里的顶点属性语义
     #[derive(Clone, Copy)]
     enum Attr {
         Pos,
@@ -199,17 +195,22 @@ pub mod pygame_modelparse {
             self.doc.triangles() as i64
         }
 
-        /// mesh(arrays=True) -> dict：默认场景**静态姿态**展平成一份三角面
-        /// （节点变换/实例/morph/skin 全部烘进去）后的数组：
+        /// mesh(arrays=True, layout=None) -> dict：默认场景**静态姿态**展平成
+        /// 一份三角面（节点变换/实例/morph/skin 全部烘进去）后的数组：
         /// positions/normals/uvs/colors 为 f32 平铺、indices 为 u32 索引，
         /// 多 primitive 已按顶点基址重新编号并拼接；groups 给出每个
         /// primitive 的索引区间与材质号（分材质绘制用）。不绘制任何面
         /// 时抛 ValueError。
         ///
-        /// `arrays=False` 省掉那 7 条扁平 list（positions/normals/uvs/
-        /// colors/indices/joints/weights），只留 bones/groups/bounds 等元
-        /// 数据——纯渲染的调用方用 `vertex_bytes()` + `index_bytes()`
-        /// 就能建网格，不必让几万个 PyFloat 在解释器里过一遍。
+        /// 两个参数都是「按需取」，**展平只做这一遍**：
+        /// - `arrays=False` 省掉那 7 条扁平 list（positions/normals/uvs/
+        ///   colors/indices/joints/weights），只留 bones/groups/bounds 等
+        ///   元数据——几万个 PyFloat 塞进 PyList 是这里最贵的一步。
+        /// - `layout=["position", ...]` 额外给 `vertex_bytes` / `index_bytes`
+        ///   两条 bytes 列表（每分组一条，顺序同 groups；索引基址已减），
+        ///   直接喂 `ac.mesh(layout, vertices_bytes=..., index_bytes=...)`。
+        ///   属性名可取 position(3) / normal(3) / uv(2) / color(3) /
+        ///   joints(4) / weights(4)，顺序即字节顺序，缺省的按上面的规则补。
         #[pymethod]
         fn mesh(&self, args: MeshArgs, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
             let arrays = args.arrays.unwrap_or(true);
@@ -227,6 +228,9 @@ pub mod pygame_modelparse {
             let mut joints: Vec<f32> = Vec::new();
             let mut weights: Vec<f32> = Vec::new();
             let mut groups: Vec<PyObjectRef> = Vec::new();
+            // 每组几何区间记一份 Rust 侧的（vertex_start, vertex_count,
+            // index_start, index_count），待会儿 layout 转字节直接用它
+            let mut specs: Vec<(u32, usize, usize, usize)> = Vec::new();
             for p in &m.prims {
                 let base = (positions.len() / 3) as u32;
                 let idx_start = indices.len() as i64;
@@ -279,6 +283,12 @@ pub mod pygame_modelparse {
                         .map_err(|e| vm.new_runtime_error(format!("字典写入 {k} 失败: {e:?}")))?;
                 }
                 groups.push(g.into());
+                specs.push((
+                    base,
+                    p.positions.len(),
+                    idx_start as usize,
+                    p.indices.len(),
+                ));
             }
 
             let d = vm.ctx.new_dict();
@@ -348,6 +358,93 @@ pub mod pygame_modelparse {
                 set("joints", floats(vm, joints.iter()))?;
                 set("weights", floats(vm, weights.iter()))?;
             }
+            // layout 给了就把 GPU 直喂的两条 bytes 也造出来：展平 / 合并
+            // 都在上面做完了，这里只是按属性顺序重排一遍，不再碰文档。
+            if let Some(obj) = &args.layout {
+                let names: Vec<String> =
+                    vm.extract_elements_with(obj, |x| x.str(vm).map(|s| s.to_string()))?;
+                if names.is_empty() {
+                    return Err(vm.new_value_error("layout 不可为空"));
+                }
+                let mut attrs: Vec<Attr> = Vec::with_capacity(names.len());
+                let mut stride = 0usize;
+                for name in &names {
+                    let (a, sz) = match name.as_str() {
+                        "position" => (Attr::Pos, 12usize),
+                        "normal" => (Attr::Nrm, 12),
+                        "uv" => (Attr::Uv, 8),
+                        "color" => (Attr::Col, 12),
+                        "joints" => (Attr::Jnt, 16),
+                        "weights" => (Attr::Wgt, 16),
+                        other => {
+                            return Err(vm.new_value_error(format!(
+                                "未知顶点属性 '{other}'（position/normal/uv/color/joints/weights）"
+                            )))
+                        }
+                    };
+                    stride += sz;
+                    attrs.push(a);
+                }
+                let mut vbuf: Vec<PyObjectRef> = Vec::with_capacity(specs.len());
+                let mut ibuf: Vec<PyObjectRef> = Vec::with_capacity(specs.len());
+                for &(vstart, vcount, istart, icount) in &specs {
+                    let vs = vstart as usize;
+                    let mut buf: Vec<u8> = Vec::with_capacity(vcount * stride);
+                    for v in vs..vs + vcount {
+                        for a in &attrs {
+                            match a {
+                                Attr::Pos => {
+                                    for k in 0..3 {
+                                        buf.extend_from_slice(&positions[v * 3 + k].to_le_bytes());
+                                    }
+                                }
+                                Attr::Nrm => {
+                                    for k in 0..3 {
+                                        buf.extend_from_slice(&normals[v * 3 + k].to_le_bytes());
+                                    }
+                                }
+                                Attr::Uv => {
+                                    for k in 0..2 {
+                                        buf.extend_from_slice(&uvs[v * 2 + k].to_le_bytes());
+                                    }
+                                }
+                                Attr::Col => {
+                                    for k in 0..3 {
+                                        buf.extend_from_slice(&colors[v * 3 + k].to_le_bytes());
+                                    }
+                                }
+                                Attr::Jnt => {
+                                    for k in 0..4 {
+                                        buf.extend_from_slice(&joints[v * 4 + k].to_le_bytes());
+                                    }
+                                }
+                                Attr::Wgt => {
+                                    for k in 0..4 {
+                                        buf.extend_from_slice(&weights[v * 4 + k].to_le_bytes());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    vbuf.push(vm.ctx.new_bytes(buf).into());
+
+                    let mut ib: Vec<u8> = Vec::with_capacity(icount * 2);
+                    for i in &indices[istart..istart + icount] {
+                        let local = i
+                            .checked_sub(vstart)
+                            .filter(|x| *x <= u16::MAX as u32)
+                            .ok_or_else(|| {
+                                vm.new_value_error(format!(
+                                    "分组顶点数超过 65535（索引 {i} 减基址 {vstart} 装不进 u16）——该分组要自己分块"
+                                ))
+                            })?;
+                        ib.extend_from_slice(&(local as u16).to_le_bytes());
+                    }
+                    ibuf.push(vm.ctx.new_bytes(ib).into());
+                }
+                set("vertex_bytes", vm.ctx.new_list(vbuf).into())?;
+                set("index_bytes", vm.ctx.new_list(ibuf).into())?;
+            }
             set("prims", vm.ctx.new_int(m.prims.len() as i64).into())?;
             set("vertices", vm.ctx.new_int((positions.len() / 3) as i64).into())?;
             set("groups", vm.ctx.new_list(groups).into())?;
@@ -356,134 +453,6 @@ pub mod pygame_modelparse {
             Ok(d.into())
         }
 
-        /// index_bytes() -> list[bytes]：每个分组的索引已减好
-        /// `vertex_start` 基址、按 u16 小端打包，直接喂
-        /// `ac.mesh(..., index_bytes=...)`；配 `mesh(arrays=False)` 用，
-        /// 索引就不必在 Python 里过一遍 list。
-        #[pymethod]
-        fn index_bytes(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
-            let m = self
-                .doc
-                .flatten(Pose::Rest)
-                .map_err(|e| vm.new_value_error(format!("展平失败: {e:?}")))?
-                .ok_or_else(|| vm.new_value_error("该模型不绘制任何三角面（空场景？）"))?;
-            let mut out: Vec<PyObjectRef> = Vec::with_capacity(m.prims.len());
-            let mut base = 0u32;
-            for p in &m.prims {
-                let mut buf: Vec<u8> = Vec::with_capacity(p.indices.len() * 2);
-                for i in p.indices.iter() {
-                    let local = i
-                        .checked_sub(base)
-                        .filter(|v| *v <= u16::MAX as u32)
-                        .ok_or_else(|| {
-                            vm.new_value_error(format!(
-                            "分组顶点数超过 65535（索引 {i} 减基址 {base} 装不进 u16）——该分组要自己分块"
-                        ))
-                        })?;
-                    buf.extend_from_slice(&(local as u16).to_le_bytes());
-                }
-                out.push(vm.ctx.new_bytes(buf).into());
-                base += p.positions.len() as u32;
-            }
-            Ok(vm.ctx.new_list(out).into())
-        }
-
-        /// vertex_bytes(layout) -> list[bytes]：把每个分组（group）的顶点按
-        /// `layout` 交错成一条小端 f32 缓冲，直接喂
-        /// `ac.mesh(layout, vertices_bytes=...)`——省掉 Python 侧那条
-        /// 「每顶点 6 段切片」的装配循环。
-        ///
-        /// `layout` 是属性名列表，顺序即字节顺序：`position`(3) /
-        /// `normal`(3) / `uv`(2) / `color`(3) / `joints`(4) / `weights`(4)，
-        /// 缺省的属性按 mesh() 的规则补（法线/uv/关节补 0，颜色补 1）。
-        /// 返回列表与 `mesh()["groups"]` 一一对应，已经按顶点区间裁好。
-        #[pymethod]
-        fn vertex_bytes(&self, args: LayoutArgs, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
-            let mesh = self
-                .doc
-                .flatten(Pose::Rest)
-                .map_err(|e| vm.new_value_error(format!("展平失败: {e:?}")))?
-                .ok_or_else(|| vm.new_value_error("该模型不绘制任何三角面（空场景？）"))?;
-            let names: Vec<String> = match &args.layout {
-                Some(o) => vm.extract_elements_with(o, |x| x.str(vm).map(|s| s.to_string()))?,
-                None => Vec::new(),
-            };
-            if names.is_empty() {
-                return Err(vm.new_value_error("layout 不可为空"));
-            }
-            let mut attrs: Vec<Attr> = Vec::with_capacity(names.len());
-            let mut stride = 0usize;
-            for name in &names {
-                let (a, sz) = match name.as_str() {
-                    "position" => (Attr::Pos, 12usize),
-                    "normal" => (Attr::Nrm, 12),
-                    "uv" => (Attr::Uv, 8),
-                    "color" => (Attr::Col, 12),
-                    "joints" => (Attr::Jnt, 16),
-                    "weights" => (Attr::Wgt, 16),
-                    other => {
-                        return Err(vm.new_value_error(format!(
-                            "未知顶点属性 '{other}'（position/normal/uv/color/joints/weights）"
-                        )))
-                    }
-                };
-                stride += sz;
-                attrs.push(a);
-            }
-            let mut out: Vec<PyObjectRef> = Vec::with_capacity(mesh.prims.len());
-            for p in &mesh.prims {
-                let n = p.positions.len();
-                let wts = if p.skin_joints.len() == n {
-                    p.renormalized_skin_weights()
-                } else {
-                    Vec::new()
-                };
-                let mut buf: Vec<u8> = Vec::with_capacity(n * stride);
-                for i in 0..n {
-                    for a in &attrs {
-                        match a {
-                            Attr::Pos => {
-                                for k in 0..3 {
-                                    buf.extend_from_slice(&p.positions[i][k].to_le_bytes());
-                                }
-                            }
-                            Attr::Nrm => {
-                                let v = p.normals.get(i).copied().unwrap_or([0.0; 3]);
-                                for k in 0..3 {
-                                    buf.extend_from_slice(&v[k].to_le_bytes());
-                                }
-                            }
-                            Attr::Uv => {
-                                let v = p.uvs.get(i).copied().unwrap_or([0.0; 2]);
-                                for k in 0..2 {
-                                    buf.extend_from_slice(&v[k].to_le_bytes());
-                                }
-                            }
-                            Attr::Col => {
-                                let c = p.colors.get(i).copied().unwrap_or([1.0; 4]);
-                                for k in 0..3 {
-                                    buf.extend_from_slice(&c[k].to_le_bytes());
-                                }
-                            }
-                            Attr::Jnt => {
-                                let j = p.skin_joints.get(i).copied().unwrap_or([0; 4]);
-                                for k in 0..4 {
-                                    buf.extend_from_slice(&(j[k] as f32).to_le_bytes());
-                                }
-                            }
-                            Attr::Wgt => {
-                                let w = wts.get(i).copied().unwrap_or([0.0; 4]);
-                                for k in 0..4 {
-                                    buf.extend_from_slice(&w[k].to_le_bytes());
-                                }
-                            }
-                        }
-                    }
-                }
-                out.push(vm.ctx.new_bytes(buf).into());
-            }
-            Ok(vm.ctx.new_list(out).into())
-        }
 
         /// skins() -> list[dict]：蒙皮表——joints（**骨骼号**，指向
         /// mesh()["bones"]，也就是顶点 JOINTS_0 的编号空间）+

@@ -74,9 +74,10 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 
 展平后的顶点数（含展平开销，算一次）。
 
-#### <span class="c-func">mesh(arrays=True) -> dict</span>
+#### <span class="c-func">mesh(arrays=True, layout=None) -> dict</span>
 
-静态姿态展平成一份三角面后的数组出口：
+静态姿态展平成一份三角面后的数组出口（**展平只做一遍**，两个参数都是
+按需取）：
 
 | 键 | 类型 | 说明 |
 |---|---|---|
@@ -93,6 +94,8 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 | `joints` | `list[float]` | 每顶点 4 个**骨骼号**（平铺，指向 `bones`，缺省补 0） |
 | `weights` | `list[float]` | 每顶点 4 个权重（已归一，缺省补 0） |
 | `bounds` | `dict` | 包围盒+包围球：`min`/`max`/`center`（各 3 个 float）、`radius`（到 `center` 的最大距离） |
+| `vertex_bytes` | `list[bytes]` | **给 `layout` 时才有**：每分组一条交错顶点缓冲（见下） |
+| `index_bytes` | `list[bytes]` | **给 `layout` 时才有**：每分组一条 u16 索引，基址已减（见下） |
 
 `bounds` 是给「居中 + 缩放到镜头」用的：`center = (min+max)/2`，
 `radius = max|v − center|`，和调用方自己扫一遍顶点算出来的完全一致，
@@ -100,10 +103,10 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 
 `arrays=False` 省掉上表里那 7 条扁平数组（`positions`/`normals`/`uvs`/
 `colors`/`indices`/`joints`/`weights`），只留 `bones`/`groups`/`bounds`/
-`prims`/`vertices`/`materials`。纯渲染的调用方用 `vertex_bytes()` +
-`index_bytes()` 建网格即可——那几万个 `PyFloat` 塞进 `PyList` 是这里最贵
-的一步（cesium_man 3273 顶点：`mesh()` 10.8 ms → `mesh(arrays=False)`
-0.87 ms）。要**改**顶点数据还是走默认的 `arrays=True`。
+`prims`/`vertices`/`materials`。要**改**顶点数据才需要默认的
+`arrays=True`；纯渲染的调用方连列表都不该让它造——那几万个 `PyFloat`
+塞进 `PyList` 是这里最贵的一步（cesium_man 3273 顶点：7.9 ms → 0.87 ms，
+连带 `layout` 出字节一共 1.2 ms）。
 
 `bones` 每项：
 
@@ -132,44 +135,34 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 空场景（没有任何可画三角面）抛 ValueError。索引上限照旧是 u16——
 超过 65535 顶点要自己分块（`VertexBuf.set_indices` 收 u16）。
 
-#### <span class="c-func">vertex_bytes(layout) -> list[bytes]</span>
+#### <span class="c-func">layout=[…] —— 直出 GPU 字节</span>
 
-按顶点布局把每个分组**交错**成一条小端 f32 缓冲，直接喂
-`ac.mesh(layout, vertices_bytes=...)`：
+给了 `layout`，返回值里会多两条 `list[bytes]`：`vertex_bytes`（每分组一条
+**交错**顶点缓冲，小端 f32）和 `index_bytes`（每分组一条 **u16 索引，
+基址已减**）。都是 `ac.mesh` 直接吃得下的形态：
 
 ```python
-me = m.mesh(arrays=False)                      # 只要元数据，不造扁平数组
-vbuf = m.vertex_bytes(["position", "normal", "uv", "color", "joints", "weights"])
-ibuf = m.index_bytes()
-mesh = ac.mesh(["float32x3", "float32x3", "float32x2", "float32x3",
-                "float32x4", "float32x4"],
-               vertices_bytes=vbuf[0], index_bytes=ibuf[0])
+LAYOUT = ["float32x3", "float32x3", "float32x2", "float32x3",
+          "float32x4", "float32x4"]                  # wgpu 顶点格式
+ATTRS = ["position", "normal", "uv", "color", "joints", "weights"]
+
+me = m.mesh(arrays=False, layout=ATTRS)              # 一次展平，全拿到
+mesh = ac.mesh(LAYOUT, vertices_bytes=me["vertex_bytes"][0],
+               index_bytes=me["index_bytes"][0])
 ```
 
 `layout` 是属性名列表，**顺序即字节顺序**，可取 `position`(3f) /
 `normal`(3f) / `uv`(2f) / `color`(3f) / `joints`(4f) / `weights`(4f)；
-没写进 `layout` 的就不占位，缺省的属性按 `mesh()` 的规则补（法线/uv/关节
-补 0，颜色补 1）。返回列表与 `groups` **一一对应**（一个 primitive 一条，
-已按 `vertex_start/vertex_count` 裁好），所以 `vbuf[i]` 直接配
-`groups[i]` 用。
+没写进 `layout` 的不占位，缺省的按上面的规则补（法线/uv/关节补 0，
+颜色补 1）。两条列表都与 `groups` **一一对应**（一个 primitive 一条，
+已按 `vertex_start/vertex_count` 裁好、索引也减过基址），所以
+`vertex_bytes[i]` / `index_bytes[i]` 直接配 `groups[i]`，调用方既不用
+`i - vertex_start` 也不用 `to_bytes + join`。
 
-它是给「要渲染」的调用方省事的：交错这一步本来只能在 Python 里逐顶点
-切片拼（cesium_man 3273 顶点要 32 ms），现在一条调用就到手（0.5 ms）。
-要**改**顶点数据的场景仍然走 `positions`/`normals` 这些列表。
-
-#### <span class="c-func">index_bytes() -> list[bytes]</span>
-
-每个分组的索引按 **u16 小端** 打包，**基址（`vertex_start`）已经减好**，
-可直接 `ac.mesh(..., index_bytes=...)`（`index_format` 缺省就是 u16）：
-
-```python
-ibuf = m.index_bytes()
-mesh = ac.mesh(LAYOUT, vertices_bytes=vbuf[i], index_bytes=ibuf[i])
-```
-
-返回列表与 `groups` 一一对应，所以 `ibuf[i]` 配 `vbuf[i]` 直接用，调用方
-不必再 `i - vertex_start` 也不需要 `to_bytes + join`。某个分组超过 65535
-顶点会抛 ValueError（u16 装不下），该分组得自己分块。
+这是给「要渲染」的调用方省事的：交错本来只能在 Python 里逐顶点切片拼
+（cesium_man 3273 顶点 32 ms），现在整条通路（展平 + 合并 + 交错 + 索引）
+1.2 ms 就完了。某个分组超过 65535 顶点会抛 ValueError（u16 装不下），
+该分组得自己分块。
 
 #### <span class="c-func">skins() -> list[dict]</span>
 
@@ -368,7 +361,10 @@ for g in me["groups"]:                      # 一个 primitive 一组的绘制
 
 ```python
 m = pygame_modelparse.load(path)
-me, skins = m.mesh(arrays=False), m.skins()   # 只要元数据，不造扁平数组
+# 一次展平：元数据 + 两组现成字节（顶点交错 / u16 索引）
+me = m.mesh(arrays=False, layout=["position", "normal", "uv", "color",
+                                  "joints", "weights"])
+skins = m.skins()
 
 # ① 骨数据 → ozz 资产
 sb = pygame_ozz.SkeletonBuilder()
@@ -381,10 +377,9 @@ for i, t in enumerate(baked["times"]):
     ab.add_frame(t, baked["locals"][i * nb * 10:(i + 1) * nb * 10])
 player = pygame_ozz.player_from_bytes(sb.to_bytes(), ab.to_bytes())
 
-# ② 顶点/索引都是现成字节：pos3 nrm3 uv2 col3 joints4 weights4
-vbuf = m.vertex_bytes(["position", "normal", "uv", "color", "joints", "weights"])
-ibuf = m.index_bytes()
-mesh = ac.mesh(LAYOUT, vertices_bytes=vbuf[0], index_bytes=ibuf[0])
+# ② 顶点/索引直接喂（pos3 nrm3 uv2 col3 joints4 weights4）
+mesh = ac.mesh(LAYOUT, vertices_bytes=me["vertex_bytes"][0],
+               index_bytes=me["index_bytes"][0])
 
 # ③ 每帧：ozz 采样 → 上传骨世界矩阵；逆绑定与居中参数只在建组时算一次
 player.sample(t / player.duration())
