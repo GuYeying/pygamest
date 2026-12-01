@@ -15,7 +15,9 @@ use std::cell::Cell;
         use crate::rpy::args::SfPoint;
         use rustpython_vm::VirtualMachine;
 
-        /// 鼠标位置（客户区物理像素，y 向下；事件泵前为 (0, 0)）。
+        /// 鼠标位置（**逻辑中心系**：原点在画布中心、y 向上、单位 = 画布
+        /// 逻辑像素；事件泵前为 (0, 0)）。物理像素 ÷ 画布缩放的换算由引擎
+        /// 的 map_point 完成——脚本侧不要再减 W/2 或翻 y。
         #[pyfunction]
         fn get_pos(_vm: &VirtualMachine) -> (i32, i32) {
             starfish_pygame::mouse::get_pos()
