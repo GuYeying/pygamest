@@ -15,6 +15,7 @@
 //! kwargs）——见 pygame_physics/runtime.rs 文档。
 
 use std::cell::{Cell, RefCell};
+use crate::rpy::pygame::render::render::PyArray;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -2087,7 +2088,8 @@ impl PyPhysicsWorld3D {
             .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))
     }
 
-    /// soft_body_particles(soft_body_handle) -> [(x, y, z), ...]（粒子世界位置）
+    /// soft_body_particles(soft_body_handle) -> Array：粒子世界位置
+    ///（f32 平铺 xyz；每帧调试/实例化数据，句柄出口不产生 PyFloat）
     #[pymethod]
     fn soft_body_particles(
         &self,
@@ -2100,14 +2102,14 @@ impl PyPhysicsWorld3D {
             .soft_bodies
             .get(unpack_soft_body(soft_body_handle))
             .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
-        let pts: Vec<PyObjectRef> = sb
-            .particle_positions()
-            .map(|p| vm.new_tuple((p.x, p.y, p.z)).into())
-            .collect();
-        Ok(vm.ctx.new_list(pts).into())
+        let mut f: Vec<f32> = Vec::new();
+        for p in sb.particle_positions() {
+            f.extend_from_slice(&[p.x, p.y, p.z]);
+        }
+        Ok(PyArray::from_f32(vm, &f))
     }
 
-    /// soft_body_cells(soft_body_handle) -> [(i, j, k, l), ...]（四面体单元表）
+    /// soft_body_cells(soft_body_handle) -> Array[u32]：四面体单元表（平铺 i,j,k,l）
     #[pymethod]
     fn soft_body_cells(
         &self,
@@ -2120,22 +2122,16 @@ impl PyPhysicsWorld3D {
             .soft_bodies
             .get(unpack_soft_body(soft_body_handle))
             .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
-        let cells: Vec<PyObjectRef> = sb
-            .cells()
-            .iter()
-            .map(|c| {
-                let items: Vec<PyObjectRef> = c
-                    .vertices
-                    .iter()
-                    .map(|v| vm.ctx.new_int(*v as u32).into())
-                    .collect();
-                vm.ctx.new_tuple(items).into()
-            })
-            .collect();
-        Ok(vm.ctx.new_list(cells).into())
+        let mut idx: Vec<u32> = Vec::with_capacity(sb.cells().len() * 4);
+        for c in sb.cells() {
+            for v in c.vertices.iter() {
+                idx.push(*v as u32);
+            }
+        }
+        Ok(PyArray::from_u32(vm, &idx))
     }
 
-    /// soft_body_edges(soft_body_handle) -> [(i, j), ...]（约束边表）
+    /// soft_body_edges(soft_body_handle) -> Array[u32]：约束边表（平铺 i,j）
     #[pymethod]
     fn soft_body_edges(
         &self,
@@ -2148,12 +2144,13 @@ impl PyPhysicsWorld3D {
             .soft_bodies
             .get(unpack_soft_body(soft_body_handle))
             .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
-        let segs: Vec<PyObjectRef> = sb
-            .edges()
-            .iter()
-            .map(|e| vm.new_tuple((e.vertices[0], e.vertices[1])).into())
-            .collect();
-        Ok(vm.ctx.new_list(segs).into())
+        let mut idx: Vec<u32> = Vec::with_capacity(sb.edges().len() * 2);
+        for e in sb.edges() {
+            for v in e.vertices.iter() {
+                idx.push(*v as u32);
+            }
+        }
+        Ok(PyArray::from_u32(vm, &idx))
     }
 
     /// set_particle_position(soft_body_handle, index, (x, y, z))：瞬移粒子

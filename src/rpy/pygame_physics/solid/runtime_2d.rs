@@ -26,6 +26,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::rpy::pygame::render::render::PyArray;
+
 use rapier_starfish_debug::dim2::debug::render::DebugLinesRenderer as SfDebugLinesRenderer;
 use rapier_starfish_debug::dim2::debug::{collect as sf_collect, DebugDraw as SfDebugDraw,
     LineSink as SfLineSink};
@@ -1063,7 +1065,8 @@ impl PyPhysicsWorld {
             .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))
     }
 
-    /// soft_body_particles(soft_body_handle) -> [(x, y), ...]（粒子当前世界位置）
+    /// soft_body_particles(soft_body_handle) -> Array：粒子当前世界位置
+    ///（f32 平铺 xy）。每帧都要的调试/实例化数据，句柄出口不产生 PyFloat。
     #[pymethod]
     fn soft_body_particles(
         &self,
@@ -1076,22 +1079,15 @@ impl PyPhysicsWorld {
             .soft_bodies
             .get(unpack_soft_body(soft_body_handle))
             .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
-        let pts: Vec<PyObjectRef> = sb
-            .particle_positions()
-            .map(|p| {
-                vm.ctx
-                    .new_tuple(vec![
-                        p.x.to_pyobject(vm),
-                        p.y.to_pyobject(vm),
-                    ])
-                    .into()
-            })
-            .collect();
-        Ok(vm.ctx.new_list(pts).into())
+        let mut f: Vec<f32> = Vec::new();
+        for p in sb.particle_positions() {
+            f.extend_from_slice(&[p.x, p.y]);
+        }
+        Ok(PyArray::from_f32(vm, &f))
     }
 
-    /// soft_body_cells(soft_body_handle) -> [(i, j, k), ...]（三角网格边表；
-    /// 逐格取粒子位置即可填充绘制）
+    /// soft_body_cells(soft_body_handle) -> Array[u32]：三角网格边表
+    ///（平铺 i,j,k；逐格按粒子位置取点填充绘制）
     #[pymethod]
     fn soft_body_cells(
         &self,
@@ -1104,23 +1100,16 @@ impl PyPhysicsWorld {
             .soft_bodies
             .get(unpack_soft_body(soft_body_handle))
             .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
-        let tris: Vec<PyObjectRef> = sb
-            .cells()
-            .iter()
-            .map(|c| {
-                vm.ctx
-                    .new_tuple(vec![
-                        c.vertices[0].to_pyobject(vm),
-                        c.vertices[1].to_pyobject(vm),
-                        c.vertices[2].to_pyobject(vm),
-                    ])
-                    .into()
-            })
-            .collect();
-        Ok(vm.ctx.new_list(tris).into())
+        let mut idx: Vec<u32> = Vec::with_capacity(sb.cells().len() * 3);
+        for c in sb.cells() {
+            for v in c.vertices.iter() {
+                idx.push(*v as u32);
+            }
+        }
+        Ok(PyArray::from_u32(vm, &idx))
     }
 
-    /// soft_body_edges(soft_body_handle) -> [(i, j), ...]（约束边表）
+    /// soft_body_edges(soft_body_handle) -> Array[u32]：约束边表（平铺 i,j）
     #[pymethod]
     fn soft_body_edges(
         &self,
@@ -1133,19 +1122,13 @@ impl PyPhysicsWorld {
             .soft_bodies
             .get(unpack_soft_body(soft_body_handle))
             .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
-        let segs: Vec<PyObjectRef> = sb
-            .edges()
-            .iter()
-            .map(|e| {
-                vm.ctx
-                    .new_tuple(vec![
-                        e.vertices[0].to_pyobject(vm),
-                        e.vertices[1].to_pyobject(vm),
-                    ])
-                    .into()
-            })
-            .collect();
-        Ok(vm.ctx.new_list(segs).into())
+        let mut idx: Vec<u32> = Vec::with_capacity(sb.edges().len() * 2);
+        for e in sb.edges() {
+            for v in e.vertices.iter() {
+                idx.push(*v as u32);
+            }
+        }
+        Ok(PyArray::from_u32(vm, &idx))
     }
 
     /// set_particle_position(soft_body_handle, index, (x, y))：瞬移粒子
@@ -1175,8 +1158,8 @@ impl PyPhysicsWorld {
         Ok(())
     }
 
-    /// soft_body_velocities(soft_body_handle) -> [(vx, vy), ...]：粒子速度
-    /// （做风/爆风吹布、读抖动强度都用它）
+    /// soft_body_velocities(soft_body_handle) -> Array：粒子速度（f32 平铺
+    /// xy；做风/爆风吹布、读抖动强度都用它）
     #[pymethod]
     fn soft_body_velocities(
         &self,
@@ -1189,11 +1172,11 @@ impl PyPhysicsWorld {
             .soft_bodies
             .get(unpack_soft_body(soft_body_handle))
             .ok_or_else(|| vm.new_value_error("无效的 soft_body handle"))?;
-        let vs: Vec<PyObjectRef> = sb
-            .particle_velocities()
-            .map(|v| vm.ctx.new_tuple(vec![v.x.to_pyobject(vm), v.y.to_pyobject(vm)]).into())
-            .collect();
-        Ok(vm.ctx.new_list(vs).into())
+        let mut f: Vec<f32> = Vec::new();
+        for v in sb.particle_velocities() {
+            f.extend_from_slice(&[v.x, v.y]);
+        }
+        Ok(PyArray::from_f32(vm, &f))
     }
 
     /// set_particle_velocity(soft_body_handle, index, (vx, vy))：给粒子抛速度

@@ -90,11 +90,11 @@ builder **一次性消费**（二次 insert 抛 ValueError，重建再插）。
 
 移除软体（连带根刚体与碰撞面）。
 
-##### <span class="c-func">soft_body_particles(h) -> list[tuple[float, float]]</span>
+##### <span class="c-func">soft_body_particles(h) -> Array</span>
 
 粒子当前世界位置（米）——变形态的唯一读数口。
 
-##### <span class="c-func">soft_body_cells(h) / soft_body_edges(h) -> list</span>
+##### <span class="c-func">soft_body_cells(h) / soft_body_edges(h) -> Array[u32]</span>
 
 网格单元（`(i, j, k)` 三角）与约束边（`(i, j)`）的拓扑表——配合
 `soft_body_particles` 自行填充绘制（软体线框只画边，填充色面要自己拼）。
@@ -537,7 +537,7 @@ world.set_collider_shape(hand_collider, ColliderBuilder("ball", radius=0.35))
 整块刚体临时失效（掉线单位 / 隐藏平台）：不参与碰撞与积分，位姿保留。
 和 `sleep()` 不同——休眠只是省算力，禁用是真的不参与。
 
-##### <span class="c-func">soft_body_velocities(h) -> list[tuple[float, float]]</span>
+##### <span class="c-func">soft_body_velocities(h) -> Array</span>
 
 粒子速度列（风吹布、读抖动强度）。
 
@@ -967,8 +967,8 @@ ColliderBuilder3D(kind="compound", parts=[
   `gravity_scale` / `tear_strain`）与 2D 同义
 
 ```{note}
-3D 软体 `soft_body_particles` 返回 `(x, y, z)`，`soft_body_cells` 返回
-**四面体** `(i, j, k, l)`，`soft_body_edges` 返回 `(i, j)`；`insert_soft_body`
+3D 软体 `soft_body_particles` 返回平铺 xyz 的 `Array`，`soft_body_cells` 返回平铺
+**四面体** `i,j,k,l`，`soft_body_edges` 返回 `i,j`（都是 u32 `Array`）；`insert_soft_body`
 / `remove_soft_body` / `set_particle_position` / `set_particle_velocity` /
 `soft_body_particle_count` / `soft_body_velocities` / `soft_body_volume` /
 `set_soft_body_volume_factor` 与 2D 同名。只有体积软体（`volumetric` /
@@ -988,7 +988,7 @@ cloth = world.insert_soft_body(
                       dv=(0, 0, 0.05), nu=10, nv=10,
                       pinned_particles=[0, 9]))   # 两角钉住 = 挂布
 world.step_frame(1 / 60)
-print(len(world.soft_body_particles(cloth)), world.soft_body_volume(cloth))
+print(world.soft_body_particles(cloth).len() // 3, world.soft_body_volume(cloth))
 ```
 
 ### <span class="c-class">CharacterController3D —— 角色控制器</span>
