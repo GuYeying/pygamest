@@ -122,21 +122,16 @@ pub mod pygame_ozz {
                 .map_err(|e| vm.new_value_error(format!("采样失败: {e:?}")))
         }
 
-        /// model_matrices() -> list[float]：模型矩阵流（每关节 16 f32
-        /// 列主——蒙皮 mesh draw 面的消费形态；v1 数据出口）。
+        /// model_matrices() -> Array[f32]：模型矩阵流（每关节 16 f32
+        /// 列主——蒙皮 mesh draw 面的消费形态；v1 数据出口）。骨数定长
+        /// 的那一份用 model_matrices_padded()。
         #[pymethod]
         fn model_matrices(&self, vm: &VirtualMachine) -> PyObjectRef {
-            let items: Vec<PyObjectRef> = self
-                .inner
-                .borrow()
-                .model_matrices()
-                .into_iter()
-                .map(|v| vm.ctx.new_float(v as f64).into())
-                .collect();
-            PyObjectRef::from(vm.ctx.new_list(items))
+            let vals = self.inner.borrow().model_matrices();
+            PyArray::from_f32(vm, &vals)
         }
 
-        /// model_matrices_padded(max_bones) -> list[float]：定长版——
+        /// model_matrices_padded(max_bones) -> Array[f32]：定长版——
         /// 同 model_matrices，但补齐到 max_bones 个（空槽是单位阵）。
         /// shader 的骨骼数组是定长的，这里一次给够，调用方不用再拼；
         /// 骨数超过 max_bones 报错（截断 = 静默错画面）。

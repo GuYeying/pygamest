@@ -351,7 +351,7 @@ dtype 定 `index_format`（u16/u32），显式 `index_format=` 时以显式为�
 | `live2d.mesh(i)` | `positions` / `uvs` → f32，`indices` → u16 |
 | `spine.render_commands()` | `vertices`（pos2+uv2 交错）/ `colors` → f32，`indices` → u16\|u32，`ranges` → u32 |
 | `physics` 软体读数 | 粒子/速度 → f32，单元/边 → u32 |
-| `ozz.model_matrices_padded(n)` | 骨骼矩阵流 → f32 |
+| `ozz.model_matrices()` / `model_matrices_padded(n)` | 骨骼矩阵流 → f32 |
 
 **什么时候要 `.tolist()`**：只有在 Python 里按下标取、切片、或逐元素迭代
 时才付这次拷贝。喂 GPU 的路径（`write_buffer` / `ac.mesh` / `add_baked`）
