@@ -1725,6 +1725,26 @@ pub(crate) mod render {
             Self::from_bytes(bytes, ArrayDtype::U16).into_ref(&vm.ctx).into()
         }
 
+        /// 共享存储的子视图（零拷贝；给别的模块做逐命令/逐分段切片）
+        pub(crate) fn window(&self, start: usize, count: usize) -> Self {
+            Self {
+                data: self.data.clone(),
+                off: self.off + start * self.dtype.size(),
+                count,
+                dtype: self.dtype,
+            }
+        }
+
+        /// 按 u32 读一个元素（区间表用；调用方保证 dtype 是 u32/u16）
+        pub(crate) fn u32_at(&self, i: usize) -> u32 {
+            self.elem(i) as u32
+        }
+
+        /// 按 f32 读一个元素（颜色表用）
+        pub(crate) fn f32_at(&self, i: usize) -> f32 {
+            self.elem(i) as f32
+        }
+
         fn norm(&self, i: i64, vm: &VirtualMachine) -> PyResult<usize> {
             let n = self.count as i64;
             let j = if i < 0 { n + i } else { i };

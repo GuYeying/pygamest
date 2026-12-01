@@ -32,7 +32,8 @@ use std::sync::Arc;
         // 内层模块与上游 crate 同名（python 模块名 = crate 名定约）——
         // `::` 全路径别名破名空间冲突（模块内裸 `pygame_spine::` 会解析
         // 到自身）
-        use ::pygame_spine as sp;
+        use crate::rpy::pygame::render::render::PyArray;
+    use ::pygame_spine as sp;
 
         // ── 类型声明（RP 宏要求 struct 与方法收集块同宿）──────────────
 
@@ -231,6 +232,121 @@ use std::sync::Arc;
             }
         }
 
+        /// 渲染命令流：整帧数据是四条 Array，命令只是区间（`at(i)` 再给
+        /// 逐命令视图——切片，零拷贝）。
+        #[derive(PyPayload)]
+        #[pyattr]
+        #[pyclass(module = "pygame_spine", name = "RenderCommands", unhashable = true)]
+        pub(crate) struct PySpineCommands {
+            /// f32：每顶点 pos2+uv2 交错（ac.mesh 直喂）
+            pub(crate) vertices: PyObjectRef,
+            /// u16：全帧索引，已按顶点基址重编号
+            pub(crate) indices: PyObjectRef,
+            /// u32 × 5/命令：vertex_start（交错 float 下标）/ vertex_count /
+            /// index_start / index_count / page
+            pub(crate) ranges: PyObjectRef,
+            /// f32 × 4/命令：rgba
+            pub(crate) colors: PyObjectRef,
+            pub(crate) count: usize,
+        }
+
+        impl std::fmt::Debug for PySpineCommands {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "RenderCommands({} 条)", self.count)
+            }
+        }
+
+        #[pyclass]
+        impl PySpineCommands {
+            /// count() -> int：命令条数。
+            #[pymethod]
+            fn count(&self) -> usize {
+                self.count
+            }
+
+            /// vertices() -> Array：整帧 pos2+uv2 交错流。
+            #[pymethod]
+            fn vertices(&self) -> PyObjectRef {
+                self.vertices.clone()
+            }
+
+            /// indices() -> Array：整帧 u16 索引（基址已并）。
+            #[pymethod]
+            fn indices(&self) -> PyObjectRef {
+                self.indices.clone()
+            }
+
+            /// ranges() -> Array：u32 区间表，每条 5 项。
+            #[pymethod]
+            fn ranges(&self) -> PyObjectRef {
+                self.ranges.clone()
+            }
+
+            /// colors() -> Array：f32 rgba，每条 4 项。
+            #[pymethod]
+            fn colors(&self) -> PyObjectRef {
+                self.colors.clone()
+            }
+
+            /// at(i) -> dict：第 i 条命令（page/color/区间 + 两条视图）。
+            #[pymethod]
+            fn at(&self, i: usize, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+                if i >= self.count {
+                    return Err(vm.new_index_error(format!(
+                        "命令下标 {i} 越界（共 {} 条）",
+                        self.count
+                    )));
+                }
+                let ranges = self
+                    .ranges
+                    .downcast_ref::<PyArray>()
+                    .ok_or_else(|| vm.new_runtime_error("ranges 不是 Array".to_string()))?;
+                let colors = self
+                    .colors
+                    .downcast_ref::<PyArray>()
+                    .ok_or_else(|| vm.new_runtime_error("colors 不是 Array".to_string()))?;
+                let vertices = self
+                    .vertices
+                    .downcast_ref::<PyArray>()
+                    .ok_or_else(|| vm.new_runtime_error("vertices 不是 Array".to_string()))?;
+                let indices = self
+                    .indices
+                    .downcast_ref::<PyArray>()
+                    .ok_or_else(|| vm.new_runtime_error("indices 不是 Array".to_string()))?;
+
+                let vstart = ranges.u32_at(i * 5) as usize;
+                let vcount = ranges.u32_at(i * 5 + 1) as usize;
+                let istart = ranges.u32_at(i * 5 + 2) as usize;
+                let icount = ranges.u32_at(i * 5 + 3) as usize;
+                let page = ranges.u32_at(i * 5 + 4);
+                let c: Vec<f64> = (0..4)
+                    .map(|k| colors.f32_at(i * 4 + k) as f64)
+                    .collect();
+
+                let d = vm.ctx.new_dict();
+                let set = |k: &str, v: PyObjectRef| -> PyResult<()> {
+                    d.set_item(k, v, vm).map_err(|e| {
+                        vm.new_runtime_error(format!("RenderCommands.at.{k} 失败: {e:?}"))
+                    })
+                };
+                set("page", vm.ctx.new_int(page as i64).into())?;
+                set("color", vm.new_tuple((c[0], c[1], c[2], c[3])).into())?;
+                set("vertex_start", vm.ctx.new_int(vstart as i64).into())?;
+                set("vertex_count", vm.ctx.new_int(vcount as i64).into())?;
+                set("index_start", vm.ctx.new_int(istart as i64).into())?;
+                set("index_count", vm.ctx.new_int(icount as i64).into())?;
+                set(
+                    "vertices",
+                    vertices.window(vstart, vcount * 4).into_ref(&vm.ctx).into(),
+                )?;
+                set(
+                    "indices",
+                    indices.window(istart, icount).into_ref(&vm.ctx).into(),
+                )?;
+                Ok(d.into())
+            }
+        }
+
         #[pyclass(with(Constructor))]
         impl PySpineSkeleton {
             /// set_skin(name)：激活皮肤（未知名 ValueError）。
@@ -332,44 +448,49 @@ use std::sync::Arc;
                 sk.scale_y = sy.into_float() as f32;
             }
 
-            /// render_commands() -> list：渲染命令流（每条 =
-            /// (page, r, g, b, a, positions 扁平 xy, uvs 扁平 uv,
-            /// triangles 索引)——引擎带贴图 mesh draw 面的消费形态；
-            /// v1 数据出口）。
+            /// render_commands() -> RenderCommands：整帧渲染数据。命令只是
+            /// 区间：vertices（pos2+uv2 交错 f32）、indices（u16，超过
+            /// 65535 顶点时 u32）、ranges（u32×5/条：vertex_start /
+            /// vertex_count / index_start / index_count / page）、colors
+            ///（f32×4/条 rgba）。逐命令看用 `.at(i)`——那是切片视图。
             #[pymethod]
             fn render_commands(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
                 let sk = self.inner.borrow();
                 let cmds = sp::render::render(&sk);
-                let items: Vec<PyObjectRef> = cmds
-                    .iter()
-                    .map(|c| {
-                        let pos: Vec<PyObjectRef> = c
-                            .positions
-                            .iter()
-                            .flat_map(|p| [p.x, p.y])
-                            .map(|v| vm.ctx.new_float(v as f64).into())
-                            .collect();
-                        let uvs: Vec<PyObjectRef> = c
-                            .uvs
-                            .iter()
-                            .map(|v| vm.ctx.new_float(*v as f64).into())
-                            .collect();
-                        let tris: Vec<PyObjectRef> = c
-                            .triangles
-                            .iter()
-                            .map(|t| vm.ctx.new_int(*t as i64).into())
-                            .collect();
-                        vm.new_tuple((
-                            c.page,
-                            (c.color.r as f64, c.color.g as f64, c.color.b as f64, c.color.a as f64),
-                            PyObjectRef::from(vm.ctx.new_list(pos)),
-                            PyObjectRef::from(vm.ctx.new_list(uvs)),
-                            PyObjectRef::from(vm.ctx.new_list(tris)),
-                        ))
-                        .into()
-                    })
-                    .collect();
-                Ok(vm.ctx.new_list(items).into())
+                let mut vf: Vec<f32> = Vec::new();
+                let mut idx: Vec<u32> = Vec::new();
+                let mut ranges: Vec<u32> = Vec::new();
+                let mut colors: Vec<f32> = Vec::new();
+                for c in cmds.iter() {
+                    let base = (vf.len() / 4) as u32;
+                    let vstart = vf.len() as u32;
+                    let vcount = c.positions.len() as u32;
+                    for (i, p) in c.positions.iter().enumerate() {
+                        vf.extend_from_slice(&[p.x, p.y, c.uvs[i * 2], c.uvs[i * 2 + 1]]);
+                    }
+                    let istart = idx.len() as u32;
+                    let icount = c.triangles.len() as u32;
+                    for t in &c.triangles {
+                        idx.push(*t as u32 + base);
+                    }
+                    ranges.extend_from_slice(&[vstart, vcount, istart, icount, c.page as u32]);
+                    colors.extend_from_slice(&[c.color.r, c.color.g, c.color.b, c.color.a]);
+                }
+                let indices = if vf.len() / 4 <= u16::MAX as usize {
+                    let u16s: Vec<u16> = idx.iter().map(|&i| i as u16).collect();
+                    PyArray::from_u16(vm, &u16s)
+                } else {
+                    PyArray::from_u32(vm, &idx)
+                };
+                Ok(PySpineCommands {
+                    vertices: PyArray::from_f32(vm, &vf),
+                    indices,
+                    ranges: PyArray::from_u32(vm, &ranges),
+                    colors: PyArray::from_f32(vm, &colors),
+                    count: cmds.len(),
+                }
+                .into_ref(&vm.ctx)
+                .into())
             }
         }
 

@@ -135,9 +135,22 @@ skins 表——default 存独立字段）。
 每条 `(name, time, int_value, float_value, string_value)`。每帧调用
 一次，drain 即清（内部缓冲按步累积）。
 
-##### <span class="c-func">render_commands() -> list</span>
+##### <span class="c-func">render_commands() -> RenderCommands</span>
 
-渲染命令流——每条 `(page, r, g, b, a, positions, uvs, triangles)`。
+整帧渲染数据：命令只是**区间**，数据是四条 `Array`。
+
+| 成员 | 说明 |
+|---|---|
+| `count()` | 命令条数 |
+| `vertices()` | `Array[f32]`，每顶点 pos2+uv2 交错（直接 `ac.mesh(["float32x2","float32x2"], vertices=…)`） |
+| `indices()` | `Array[u16]`（顶点数 >65535 时 u32），全帧，基址已并 |
+| `ranges()` | `Array[u32]`，每条 5 项：`vertex_start`（交错 float 下标）/ `vertex_count` / `index_start` / `index_count` / `page` |
+| `colors()` | `Array[f32]`，每条 4 项 rgba |
+| `at(i)` | 第 i 条命令的**视图**（零拷贝切片）：`page` / `color` / `vertex_start` / `vertex_count` / `index_start` / `index_count` / `vertices` / `indices` |
+
+批量画：整条流一次上传，按 `ranges` 切 draw；逐条画：`for i in range(c.count()): c.at(i)`。
+两者同一份存储，不产生逐顶点 `PyFloat`。spineboy 18 条命令：整帧取一次
+8.4 µs，全量 `at(i)` 55 µs（视图本身不复制数据）。
 
 ### <span class="c-class">Animation / AnimationState —— 播放状态机</span>
 
