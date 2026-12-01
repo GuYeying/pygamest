@@ -34,6 +34,7 @@ pub mod pygame_ozz {
     use std::cell::RefCell;
 
     // 内层模块与 crate 同名——`::` 全路径别名（pygame_spine 同款）
+    use crate::rpy::pygame::render::render::{ArrayDtype, PyArray};
     use ::pygame_ozz as ozz;
 
     /// OzzPlayer（采样→模型矩阵会话——sample 就地缓存，model_matrices
@@ -153,11 +154,7 @@ pub mod pygame_ozz {
                 .borrow()
                 .model_matrices_padded(max)
                 .map_err(|e| vm.new_value_error(e))?;
-            let items: Vec<PyObjectRef> = vals
-                .iter()
-                .map(|v| vm.ctx.new_float(*v as f64).into())
-                .collect();
-            Ok(vm.ctx.new_list(items).into())
+            Ok(PyArray::from_f32(vm, &vals))
         }
 
         /// joint_positions_xy() -> list[(x, y)]：关节世界位（上一次
@@ -220,6 +217,16 @@ pub mod pygame_ozz {
     }
 
     fn floats(obj: PyObjectRef, vm: &VirtualMachine) -> PyResult<Vec<f32>> {
+        // Array 直读（bake() 的 times/locals 就是 Array，不逐元素进 py 堆）
+        if let Some(a) = obj.downcast_ref::<PyArray>() {
+            if !matches!(a.dtype, ArrayDtype::F32) {
+                return Err(vm.new_type_error(format!(
+                    "要 f32 的 Array（得 {}）",
+                    a.dtype.name()
+                )));
+            }
+            return Ok(a.to_f32_vec());
+        }
         let v: Vec<f64> =
             vm.extract_elements_with(&obj, |o| f64::try_from_object(vm, o.to_owned()))?;
         Ok(v.into_iter().map(|x| x as f32).collect())

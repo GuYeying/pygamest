@@ -1745,6 +1745,14 @@ pub(crate) mod render {
             self.elem(i) as f32
         }
 
+        /// 整段 f32 视图 → Vec<f32>（别的模块要 Rust 切片时用，一次拷贝）
+        pub(crate) fn to_f32_vec(&self) -> Vec<f32> {
+            self.view()
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect()
+        }
+
         fn norm(&self, i: i64, vm: &VirtualMachine) -> PyResult<usize> {
             let n = self.count as i64;
             let j = if i < 0 { n + i } else { i };

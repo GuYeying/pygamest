@@ -338,6 +338,26 @@ GPU 纹理。`rgba` = RGBA8 字节列表（w×h×4，None = 零填充）；`kind
 dtype 定 `index_format`（u16/u32），显式 `index_format=` 时以显式为准。
 `indices=` 也照旧收 `list[int]`——小数据字面量没必要先包一层。
 
+#### 哪些接口给 `Array`
+
+大数据出口一律给句柄，**要素固定：浮点流 = `Array`（f32），索引 = `Array`
+（u16/u32）**：
+
+| 接口 | 给什么 |
+|---|---|
+| `modelparse.mesh()` | `positions` / `normals` / `uvs` / `colors` / `joints` / `weights` → f32；`indices` → u16（≤65535 顶点）或 u32 |
+| `modelparse.bake()` | `times` / `locals` → f32 |
+| `voxel.generate_mesh()` | 交错 `pos3+nrm3` → f32，索引 → u32 |
+| `live2d.mesh(i)` | `positions` / `uvs` → f32，`indices` → u16 |
+| `spine.render_commands()` | `vertices`（pos2+uv2 交错）/ `colors` → f32，`indices` → u16\|u32，`ranges` → u32 |
+| `physics` 软体读数 | 粒子/速度 → f32，单元/边 → u32 |
+| `ozz.model_matrices_padded(n)` | 骨骼矩阵流 → f32 |
+
+**什么时候要 `.tolist()`**：只有在 Python 里按下标取、切片、或逐元素迭代
+时才付这次拷贝。喂 GPU 的路径（`write_buffer` / `ac.mesh` / `add_baked`）
+都直读 `Array`，不需要转换；需要长度的用 `.len()`，需要单个值的用 `.at(i)`，
+只取一段的用 `.slice(start, count)`（视图，零拷贝）。
+
 ### <span class="c-class">Mesh —— 网格句柄</span>
 
 ##### <span class="c-func">vertex_count() -> int / index_count() -> int</span>

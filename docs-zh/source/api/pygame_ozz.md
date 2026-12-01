@@ -88,7 +88,8 @@ sb.add_bones(me["bones"])
 
 一帧：`time` 是秒（首帧请从 0 起），`locals` 是**全骨平铺的 10×骨数**
 个数——每根骨 `t3 r4 s3`，骨序必须与骨架一致（`modelparse.bake()` 的
-`locals` 切片直接喂）。帧数、骨数在 `to_bytes()` 时才校验一致。
+`locals` 切片直接喂）。`locals` 收 `render.Array`（f32）或 list，前者
+不逐元素进 Python 堆。帧数、骨数在 `to_bytes()` 时才校验一致。
 
 #### <span class="c-func">add_baked(baked)</span>
 
@@ -158,7 +159,7 @@ player.sample(t / player.duration())
 返回模型矩阵流（每关节 16 个 f32，列主序——上一次 `sample()` 的
 缓存）。
 
-##### <span class="c-func">model_matrices_padded(max_bones) -> list[float]</span>
+##### <span class="c-func">model_matrices_padded(max_bones) -> render.Array</span>
 
 定长版：同上，但补齐到 `max_bones` 个矩阵，空槽是单位阵——着色器里
 骨骼数组是定长写法（`array<mat4x4<f32>, N>`），这一份直接上传即可，
@@ -168,6 +169,10 @@ player.sample(t / player.duration())
 player.sample(ratio)
 ac.write_buffer(bones_buf, player.model_matrices_padded(MAX_BONES))
 ```
+
+返回的是 f32 `Array`（21 骨补到 32 槽 = 512 个数也只是一次拷贝，
+**不产生 512 个 PyFloat**），`write_buffer()` 认它，不需要 `.tolist()`。
+实测 cesium_man 补到 32 槽 1.2 µs/次（原来走 list 要 34 µs）。
 
 骨数超过 `max_bones` 抛 `ValueError`（截断会静默画出错画面，不干）。
 

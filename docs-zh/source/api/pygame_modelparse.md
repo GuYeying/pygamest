@@ -225,11 +225,16 @@ Y-up 而资产根节点带了转向（cesium_man 的根节点矩阵就是 Y-up�
 
 | 键 | 类型 | 说明 |
 |---|---|---|
-| `times` | `list[float]` | 每帧时间（秒），**已经归零**（首帧 t0 减掉了） |
-| `locals` | `list[float]` | 平铺：每帧每骨 10 个数 `t3 r4 s3`，骨序同 `bones` |
+| `times` | `render.Array`（f32） | 每帧时间（秒），**已经归零**（首帧 t0 减掉了） |
+| `locals` | `render.Array`（f32） | 平铺：每帧每骨 10 个数 `t3 r4 s3`，骨序同 `bones` |
 | `bones` | `int` | 骨数 |
 | `frames` | `int` | 帧数（= duration×fps 四舍五入 + 1） |
 | `duration` | `float` | 动画时长（秒） |
+
+`times` / `locals` 是 `render.Array`（Rust 侧持有，见
+[render.Array](render.md#array)）：`add_baked()` 直读，不进 Python 堆；
+要在 Python 里按帧切片就算 `.tolist()` 一次（49 帧 21 骨 = 10290 个数，
+`bake()` 整体 1.1 ms，`.tolist()` 只在真需要逐元素时才付）。
 
 `animation=-1` 只取一帧静止姿态（`frames=1`）。`fps` 缺省 30——
 采样率越高越贴原曲线、字节越多，24 帧/秒够用。

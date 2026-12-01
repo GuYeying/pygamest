@@ -720,8 +720,8 @@ pub mod pygame_modelparse {
                 d.set_item(k, v, vm)
                     .map_err(|e| vm.new_runtime_error(format!("字典写入 {k} 失败: {e:?}")))
             };
-            set("times", floats(vm, times.iter()))?;
-            set("locals", floats(vm, locals.iter()))?;
+            set("times", f32_array(vm, &times))?;
+            set("locals", f32_array(vm, &locals))?;
             set("bones", vm.ctx.new_int(bones.len() as i64).into())?;
             set("frames", vm.ctx.new_int(frames as i64).into())?;
             set("duration", vm.ctx.new_float((t1 - t0) as f64).into())?;
