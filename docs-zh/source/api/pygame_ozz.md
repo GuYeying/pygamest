@@ -19,8 +19,10 @@
 `cargo +nightly build --features ozz` 激活后 import 可用。
 
 [数据流] `demo_player()` / `OzzPlayer(skeleton_path, animation_path)`
-→ `sample(ratio)` → `model_matrices()`（每关节 16 f32 列主矩阵流
-——引擎蒙皮 mesh draw 面落地后接 GPU；v1 数据出口）。
+→ `sample(ratio)` → `model_matrices()`（每关节 16 f32 列主矩阵流，
+**f32 Array 句柄**——引擎蒙皮 mesh draw 面落地后接 GPU；v1 数据出口）。
+关节坐标同理走 `joint_positions_xy()`（Array）与 `joint_bounds_xy()`
+（4 个数的包围盒）。
 
 [测试链] `demo_player()` 内嵌 ozz playback 测试资产（零资产直构）。
 ```
@@ -154,6 +156,17 @@ ab.add_baked(m.bake(0, 24.0))
 player.sample(t / player.duration())
 ```
 
+**数据口速查**——下面几个口读的都是 `sample()` 留下的同一份缓存，按要的
+东西挑一个（前四个都是句柄/少量数值，批量数据不逐元素进 Python）：
+
+| 方法 | 返回 | 什么时候用 |
+|---|---|---|
+| `model_matrices()` | f32 `Array`（16×关节数） | 自己算投影/蒙皮，或按下标取单骨矩阵（`.tolist()`） |
+| `model_matrices_padded(n)` | f32 `Array`（16×n，空槽补单位阵） | 直喂 `write_buffer` 当骨骼数组 |
+| `joint_positions_xy()` | f32 `Array`（2×关节数，平铺 x,y） | 自己画骨骼线 / 做 2D 投影 |
+| `joint_bounds_xy()` | `(minx, miny, maxx, maxy)` | 只要自适应缩放的包围盒 |
+| `joint_parents()` / `joint_names()` | `list[int]` / `list[str]` | 连线拓扑 / 骨名表 |
+
 ##### <span class="c-func">model_matrices() -> render.Array</span>
 
 返回模型矩阵流（每关节 16 个 f32，列主序——上一次 `sample()` 的
@@ -218,6 +231,7 @@ while True:
     await pygame.tasks.yield_now()
 ```
 
-数据口 `joint_positions_xy()` / `joint_parents()` 支持自投影与自绘。
-完整演示见 `pygame-rs-dev/examples/test_examples/ozz_render_demo.py`。
+数据口 `joint_positions_xy()`（Array）/ `joint_bounds_xy()`（包围盒）/
+`joint_parents()`（拓扑）支持自投影与自绘；只要自动适配缩放就取包围盒，
+不用搬坐标。完整演示见 `pygame-rs-dev/examples/pure_examples/animation/ozz/ozz.py`。
 
