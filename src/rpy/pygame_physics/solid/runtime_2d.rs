@@ -2459,7 +2459,7 @@ impl PyPhysicsWorld {
             .remove_multibody_joint(unpack_multibody_joint(handle));
     }
 
-    /// solve_ik(body, target, angle=None, max_iters=10, damping=1.0, offset=None)
+    /// solve_ik(body, target, angle=None, max_iters=20, damping=1.0, offset=None)
     /// ——雅可比逆运动学：把 body 所在链的该节位姿推向 target（米）。
     /// `angle` 缺省沿用该节当前朝向（只追位置）；`offset` 给出该节自系下
     /// 要落到 target 的局部点（缺省刚体原点，机械臂给指尖 `(半长, 0)`）。
@@ -2484,7 +2484,7 @@ impl PyPhysicsWorld {
         let offset = args.offset.map_or(Vector::new(0.0, 0.0), |o| Vector::new(o.0 as f32, o.1 as f32));
         let fixed_angle = args.angle.map(|a| a.into_float() as f32);
         let options = SfInverseKinematicsOption {
-            max_iters: args.max_iters.unwrap_or(10) as usize,
+            max_iters: args.max_iters.unwrap_or(20) as usize,
             damping: args.damping.map(|d| d.into_float() as f32).unwrap_or(1.0),
             // 不给 angle 就只解位置：带上朝向约束会把"够不到的目标"锁死
             // 在当前朝向（3 个约束挤 2 个自由度，DLS 只能原地卡住）

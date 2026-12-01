@@ -3638,7 +3638,7 @@ impl PyPhysicsWorld3D {
             .remove_multibody_joint(unpack_multibody_joint(handle));
     }
 
-    /// solve_ik(body, target, angle=None, max_iters=10, damping=1.0,
+    /// solve_ik(body, target, angle=None, max_iters=20, damping=1.0,
     ///          offset=None, damp_velocity=True)——雅可比逆运动学：
     /// 把 body 所在链的该节位姿推向 target（米）。`angle` 缺省沿用该节
     /// 当前朝向（只追位置）；`offset` 是刚体自系下要落到 target 的点。
@@ -3667,7 +3667,7 @@ impl PyPhysicsWorld3D {
             rapier_starfish_debug::dim3::prelude::rotation_from_angle([a.0, a.1, a.2].into())
         });
         let options = SfIkOption3 {
-            max_iters: args.max_iters.unwrap_or(10) as usize,
+            max_iters: args.max_iters.unwrap_or(20) as usize,
             damping: args.damping.map(|d| d.into_float() as f32).unwrap_or(1.0),
             // 不给 angle 就只解位置：带朝向约束会把"够不到的目标"锁死
             constrained_axes: if fixed_rot.is_some() {
