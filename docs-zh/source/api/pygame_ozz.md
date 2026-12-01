@@ -158,6 +158,19 @@ player.sample(t / player.duration())
 返回模型矩阵流（每关节 16 个 f32，列主序——上一次 `sample()` 的
 缓存）。
 
+##### <span class="c-func">model_matrices_padded(max_bones) -> list[float]</span>
+
+定长版：同上，但补齐到 `max_bones` 个矩阵，空槽是单位阵——着色器里
+骨骼数组是定长写法（`array<mat4x4<f32>, N>`），这一份直接上传即可，
+不用在脚本里拼单位阵：
+
+```python
+player.sample(ratio)
+ac.write_buffer(bones_buf, player.model_matrices_padded(MAX_BONES))
+```
+
+骨数超过 `max_bones` 抛 `ValueError`（截断会静默画出错画面，不干）。
+
 ##### <span class="c-func">joint_positions_xy() -> list[tuple[float, float]]</span>
 
 返回全部关节的世界坐标 `[(x, y), ...]`（骨序同上）——自投影或自绘用。

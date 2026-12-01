@@ -135,6 +135,31 @@ pub mod pygame_ozz {
             PyObjectRef::from(vm.ctx.new_list(items))
         }
 
+        /// model_matrices_padded(max_bones) -> list[float]：定长版——
+        /// 同 model_matrices，但补齐到 max_bones 个（空槽是单位阵）。
+        /// shader 的骨骼数组是定长的，这里一次给够，调用方不用再拼；
+        /// 骨数超过 max_bones 报错（截断 = 静默错画面）。
+        #[pymethod]
+        fn model_matrices_padded(
+            &self,
+            max_bones: PyObjectRef,
+            vm: &VirtualMachine,
+        ) -> PyResult<PyObjectRef> {
+            use rustpython_vm::TryFromObject;
+            let max = usize::try_from_object(vm, max_bones)
+                .map_err(|_| vm.new_type_error("max_bones 要整数"))?;
+            let vals = self
+                .inner
+                .borrow()
+                .model_matrices_padded(max)
+                .map_err(|e| vm.new_value_error(e))?;
+            let items: Vec<PyObjectRef> = vals
+                .iter()
+                .map(|v| vm.ctx.new_float(*v as f64).into())
+                .collect();
+            Ok(vm.ctx.new_list(items).into())
+        }
+
         /// joint_positions_xy() -> list[(x, y)]：关节世界位（上一次
         /// sample 的缓存——骨骼可视化 / 平面投影的消费形态）。
         #[pymethod]
