@@ -60,6 +60,18 @@ player = pygame_ozz.player_from_bytes(skel, anim)
 `rotation` 是 `[x, y, z, w]` 单位四元数，`scale` 常传 `[1,1,1]`。
 `pygame_modelparse.mesh()["bones"]` 的 `name/parent/t/r/s` 正好对位。
 
+#### <span class="c-func">add_bones(bones)</span>
+
+一次把 `mesh()["bones"]` 整批转成关节——等价于对每项调 `add_joint`，
+但不用在 Python 里写循环：
+
+```python
+sb = pygame_ozz.SkeletonBuilder()
+sb.add_bones(me["bones"])
+```
+
+每项要 `name/parent/t/r/s`，缺字段或父不在已有关节之内都会抛 ValueError。
+
 #### <span class="c-func">count() -> int</span>
 
 已加骨数。
@@ -77,6 +89,18 @@ player = pygame_ozz.player_from_bytes(skel, anim)
 一帧：`time` 是秒（首帧请从 0 起），`locals` 是**全骨平铺的 10×骨数**
 个数——每根骨 `t3 r4 s3`，骨序必须与骨架一致（`modelparse.bake()` 的
 `locals` 切片直接喂）。帧数、骨数在 `to_bytes()` 时才校验一致。
+
+#### <span class="c-func">add_baked(baked)</span>
+
+一次把 `modelparse.bake()` 的返回整批加进来（读 `times` + `locals`，
+按帧数切好），等价于逐帧 `add_frame`：
+
+```python
+ab = pygame_ozz.AnimationBuilder(name)
+ab.add_baked(m.bake(0, 24.0))
+```
+
+`locals` 长度对不上帧数、或骨数与前面几帧不一致都会抛 ValueError。
 
 #### <span class="c-func">count() -> int</span> / <span class="c-func">duration() -> float</span>
 

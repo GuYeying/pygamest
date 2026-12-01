@@ -272,6 +272,45 @@ pub mod pygame_ozz {
             Ok(())
         }
 
+        /// add_bones(bones)：一次把 modelparse 的 `mesh()["bones"]` 整批
+        /// 转成关节——等价于对每一项调 add_joint，但不用在 Python 里写循环。
+        /// 每项要 name / parent / t / r / s（父仍必须排在子前面）。
+        #[pymethod]
+        fn add_bones(&self, bones: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
+            let items: Vec<PyObjectRef> =
+                vm.extract_elements_with(&bones, |o| Ok(o.to_owned()))?;
+            let mut js = self.joints.borrow_mut();
+            for (idx, b) in items.iter().enumerate() {
+                let get = |k: &str| -> PyResult<PyObjectRef> {
+                    b.get_item(k, vm).map_err(|_| {
+                        vm.new_value_error(format!(
+                            "bones[{idx}] 缺字段 '{k}'（要 name/parent/t/r/s）"
+                        ))
+                    })
+                };
+                let name = get("name")?
+                    .str(vm)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let p = i64::try_from_object(vm, get("parent")?)
+                    .map_err(|_| vm.new_value_error(format!("bones[{idx}].parent 要整数")))?;
+                let n = js.len();
+                if p >= n as i64 {
+                    return Err(vm.new_value_error(format!(
+                        "bones[{idx}].parent={p} 不在已有关节 0..{n} 之内（父必须在子之前）"
+                    )));
+                }
+                js.push(build::Joint {
+                    name,
+                    parent: if p < 0 { None } else { Some(p as usize) },
+                    translation: vec3(get("t")?, "t", vm)?,
+                    rotation: vec4(get("r")?, "r", vm)?,
+                    scale: vec3(get("s")?, "s", vm)?,
+                });
+            }
+            Ok(())
+        }
+
         /// count() -> int：已添加关节数。
         #[pymethod]
         fn count(&self) -> usize {
@@ -332,6 +371,35 @@ pub mod pygame_ozz {
 
     #[pyclass(with(Constructor))]
     impl PyAnimationBuilder {
+        /// 一帧入账：校验关节数一致后追加（add_frame / add_baked 共用）。
+        fn push_frame(&self, t: f32, v: Vec<f32>) -> Result<(), String> {
+            if v.len() % 10 != 0 || v.is_empty() {
+                return Err(format!(
+                    "locals 长度要 10 的倍数（每关节 10 个数），收到 {}",
+                    v.len()
+                ));
+            }
+            let n = v.len() / 10;
+            let cur = *self.joints.borrow(); // 借用先结束，下面再取 mut
+            match cur {
+                Some(k) if k != n => {
+                    return Err(format!("关节数不一致：前面 {}、这次 {n}", k));
+                }
+                _ => *self.joints.borrow_mut() = Some(n),
+            }
+            self.times.borrow_mut().push(t);
+            self.frames.borrow_mut().push(
+                v.chunks_exact(10)
+                    .map(|c| {
+                        let mut a = [0.0f32; 10];
+                        a.copy_from_slice(c);
+                        a
+                    })
+                    .collect(),
+            );
+            Ok(())
+        }
+
         /// add_frame(time, locals)：time 是秒（单调递增），locals 是
         /// **平铺**的每关节 10 个数 [tx,ty,tz, rx,ry,rz,rw, sx,sy,sz]，
         /// 关节顺序必须与骨架一致。
@@ -343,32 +411,44 @@ pub mod pygame_ozz {
             vm: &VirtualMachine,
         ) -> PyResult<()> {
             let t = time.into_float() as f32;
-            let v = floats(locals, vm)?;
-            if v.len() % 10 != 0 || v.is_empty() {
+            self.push_frame(t, floats(locals, vm)?)
+                .map_err(|e| vm.new_value_error(e))
+        }
+
+        /// add_baked(baked)：一次把 modelparse 的 `bake()` 结果整批加进来
+        /// （times + locals 平铺，等价于逐帧 add_frame），不用在 Python 里
+        /// 按帧切片。
+        #[pymethod]
+        fn add_baked(&self, baked: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
+            let times = floats(
+                baked
+                    .get_item("times", vm)
+                    .map_err(|_| vm.new_value_error("baked 缺 'times'（要 bake() 的返回）"))?,
+                vm,
+            )?;
+            let locals = floats(
+                baked
+                    .get_item("locals", vm)
+                    .map_err(|_| vm.new_value_error("baked 缺 'locals'（要 bake() 的返回）"))?,
+                vm,
+            )?;
+            if times.is_empty() {
+                return Err(vm.new_value_error("baked 没有帧（times 为空）"));
+            }
+            let stride = times.len() * 10;
+            if locals.is_empty() || locals.len() % stride != 0 {
                 return Err(vm.new_value_error(format!(
-                    "locals 长度要 10 的倍数（每关节 10 个数），收到 {}",
-                    v.len()
+                    "locals 长度 {} 与帧数 {} 对不上（每帧应是 10×关节数）",
+                    locals.len(),
+                    times.len()
                 )));
             }
-            let n = v.len() / 10;
-            let cur = *self.joints.borrow(); // 借用先结束，下面再取 mut
-            match cur {
-                Some(k) if k != n => {
-                    return Err(vm.new_value_error(format!(
-                        "关节数不一致：前面 {}、这次 {n}",
-                        k
-                    )))
-                }
-                _ => *self.joints.borrow_mut() = Some(n),
+            let per_frame = locals.len() / times.len();
+            for (i, t) in times.iter().enumerate() {
+                let seg = locals[i * per_frame..(i + 1) * per_frame].to_vec();
+                self.push_frame(*t, seg)
+                    .map_err(|e| vm.new_value_error(e))?;
             }
-            self.times.borrow_mut().push(t);
-            self.frames
-                .borrow_mut()
-                .push(v.chunks_exact(10).map(|c| {
-                    let mut a = [0.0f32; 10];
-                    a.copy_from_slice(c);
-                    a
-                }).collect());
             Ok(())
         }
 

@@ -165,6 +165,14 @@ pub mod pygame_modelparse {
                 d.set_item(k, floats(vm, sl.iter()), vm)
                     .map_err(|e| vm.new_runtime_error(format!("骨骼 {k} 写入失败: {e:?}")))?;
             }
+            // 静止姿态的骨**世界**矩阵（列主 16 个）：逆绑定就是它的逆，
+            // 校验蒙皮、自己补逆绑定都直接用它，别让调用方再乘一遍父子链。
+            d.set_item(
+                "world",
+                floats(vm, world[i].to_cols_array().iter()),
+                vm,
+            )
+            .map_err(|e| vm.new_runtime_error(format!("骨骼 world 写入失败: {e:?}")))?;
             out.push(d.into());
         }
         Ok(vm.ctx.new_list(out).into())
@@ -516,6 +524,24 @@ pub mod pygame_modelparse {
                     let m = mat4_mul(&ibm[k * 16..k * 16 + 16], &rinv);
                     ibm[k * 16..k * 16 + 16].copy_from_slice(&m);
                 }
+                // 全骨逆绑定：蒙皮着色器是按「骨骼号」取矩阵的，skin 只列了
+                // 真正被蒙皮的关节，没列到的那几根若落到单位阵上会把顶点钉死。
+                // 这里按静止姿态世界矩阵补全（世界矩阵求逆就是逆绑定），
+                // 调用方不必再在 Python 里抄一遍 inv_rigid。
+                let mut all: Vec<f32> = Vec::with_capacity(mesh.skeleton.len() * 16);
+                for b in mesh.skeleton.iter() {
+                    all.extend_from_slice(
+                        &glam::Mat4::from_cols_array(&b.matrix)
+                            .inverse()
+                            .to_cols_array(),
+                    );
+                }
+                for (k, &j) in joints.iter().enumerate() {
+                    let j = j as usize;
+                    if j * 16 + 16 <= all.len() {
+                        all[j * 16..j * 16 + 16].copy_from_slice(&ibm[k * 16..k * 16 + 16]);
+                    }
+                }
                 let d = vm.ctx.new_dict();
                 let name = s.name.clone().unwrap_or_default();
                 d.set_item("name", vm.ctx.new_str(name.as_str()).into(), vm)
@@ -528,6 +554,8 @@ pub mod pygame_modelparse {
                     .map_err(|e| vm.new_runtime_error(format!("关节表写入失败: {e:?}")))?;
                 d.set_item("inverse_bind", floats(vm, ibm.iter()), vm)
                     .map_err(|e| vm.new_runtime_error(format!("逆绑定写入失败: {e:?}")))?;
+                d.set_item("inverse_bind_all", floats(vm, all.iter()), vm)
+                    .map_err(|e| vm.new_runtime_error(format!("全骨逆绑定写入失败: {e:?}")))?;
                 d.set_item("bind_space", floats(vm, bind_space.iter()), vm)
                     .map_err(|e| vm.new_runtime_error(format!("绑定空间写入失败: {e:?}")))?;
                 out.push(d.into());

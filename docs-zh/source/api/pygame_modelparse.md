@@ -118,10 +118,12 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 | `t` | `list[float]` | rest 局部平移 xyz（父骨空间） |
 | `r` | `list[float]` | rest 局部旋转四元数 **xyzw** |
 | `s` | `list[float]` | rest 局部缩放 xyz |
+| `world` | `list[float]` | rest **骨世界矩阵**（16 个 f32，列主序）——它的逆就是逆绑定 |
 
 `t/r/s` 是**局部**值：把骨世界矩阵乘上父骨世界矩阵的逆再拆出来的。
-`pygame_ozz.SkeletonBuilder.add_joint(name, parent, t, r, s)` 收的正是这
-五样，可以直接转手。
+`pygame_ozz.SkeletonBuilder.add_bones(bones)` 一次就能吃整张表；
+要自己校验蒙皮空间的话，`world` 和 `skins()[0]["inverse_bind_all"]` 相乘
+大概是单位阵（这是绑定姿态的定义，也让调用方不用自己乘父子链求逆）。
 
 `joints` / `weights` 是**逐顶点**的，长度都是 `vertices * 4`——正好对应
 着色器里的两个 `float32x4` 顶点属性。注意 glTF 源文件里的 JOINTS_0 是
@@ -172,7 +174,8 @@ mesh = ac.mesh(LAYOUT, vertices_bytes=me["vertex_bytes"][0],
 |---|---|---|
 | `name` | `str` | 蒙皮名（常为空） |
 | `joints` | `list[int]` | 参与蒙皮的**骨骼号**，顺序与 `inverse_bind` 对齐 |
-| `inverse_bind` | `list[float]` | 平铺逆绑定矩阵（每关节 16 个 f32，**列主序**） |
+| `inverse_bind` | `list[float]` | 平铺逆绑定矩阵（每关节 16 个 f32，**列主序**），长度 = `len(joints)×16` |
+| `inverse_bind_all` | `list[float]` | **全骨**逆绑定（16×`len(bones)`，按骨骼号索引）：skin 里的用左边那份，没进 skin 的按 rest 骨世界矩阵的逆补齐 |
 | `bind_space` | `list[float]` | 网格节点在静止姿态下的世界矩阵（16 个 f32，**列主序**） |
 
 逆绑定矩阵就是「把顶点从模型空间搬进骨空间」的那一步：蒙皮矩阵 =
@@ -192,8 +195,10 @@ Y-up 而资产根节点带了转向（cesium_man 的根节点矩阵就是 Y-up�
 
 `joints` **可以少于** `bones` 总数——glTF 的 skin 只列真正被蒙皮的关节
 （cesium_man 21 骨里只有 19 根在 skin 里，rigged_simple 是 4 骨里的 2 根）。
-没进 skin 的骨，逆绑定按 `rest 骨世界矩阵的逆` 自己推即可（`anim.py` 里
-就是这么补的），否则那些顶点会挂在单位矩阵上纹丝不动。
+蒙皮着色器是按**骨骼号**取矩阵的，缺一根就会落到单位阵上把顶点钉死，
+所以另给一条 `inverse_bind_all`：全骨、按骨骼号索引，skin 里那几根用文件
+里的（已校正），其余按 rest 骨世界矩阵的逆补。案例里不需要再自己写矩阵
+求逆（`anim.py` 之前那段 `inv_rigid` + 父子链相乘已经删掉）。
 
 ```{note}
 **历史坑（0.3.10x 之前）**：早期版本直接把 glTF 原文的 `inverse_bind`
@@ -366,22 +371,22 @@ me = m.mesh(arrays=False, layout=["position", "normal", "uv", "color",
                                   "joints", "weights"])
 skins = m.skins()
 
-# ① 骨数据 → ozz 资产
+# ① 骨数据 → ozz 资产：两边都是整批调用，不写循环
 sb = pygame_ozz.SkeletonBuilder()
-for b in me["bones"]:
-    sb.add_joint(b["name"], b["parent"], b["t"], b["r"], b["s"])
+sb.add_bones(me["bones"])
 baked = m.bake(0, 24.0)                       # 动画按 24 帧采样成每骨局部 TRS
 ab = pygame_ozz.AnimationBuilder(m.animations()[0]["name"])
-nb = baked["bones"]
-for i, t in enumerate(baked["times"]):
-    ab.add_frame(t, baked["locals"][i * nb * 10:(i + 1) * nb * 10])
+ab.add_baked(baked)
 player = pygame_ozz.player_from_bytes(sb.to_bytes(), ab.to_bytes())
 
 # ② 顶点/索引直接喂（pos3 nrm3 uv2 col3 joints4 weights4）
 mesh = ac.mesh(LAYOUT, vertices_bytes=me["vertex_bytes"][0],
                index_bytes=me["index_bytes"][0])
 
-# ③ 每帧：ozz 采样 → 上传骨世界矩阵；逆绑定与居中参数只在建组时算一次
+# ③ 逆绑定拿全骨那一份，直接按骨骼号索引——不需要任何矩阵求逆
+ibm = skins[0]["inverse_bind_all"]
+
+# ④ 每帧：ozz 采样 → 上传骨世界矩阵；逆绑定与居中参数只在建组时算一次
 player.sample(t / player.duration())
 ac.write_buffer(bones_buf, player.model_matrices())
 ```
@@ -400,7 +405,8 @@ skinned = skinned + (m * vec4<f32>(v.pos, 1.0)).xyz * w;
 界面上的信息：骨数 / 三角数 / 贴图数 / 动画帧数 / 时长 / 进度 / 暂停状态。
 控制台打三行自检——`ozz 采样出的骨世界位置 vs 用 bake 的局部 TRS 手乘一遍`
 （差值只来自 16 位量化，实测 1.5e-4 / 1.1e-3）、`绑定姿态自检 骨世界×逆绑定
-与单位阵最大偏差`（应为 0）、`逆绑定有几根来自 skin`。
+与单位阵最大偏差`（`bones[j]["world"]` × `inverse_bind_all[j]`，应为 0）、
+`逆绑定有几根来自 skin`（其余由引擎按 rest 补齐）。
 
 按键 1-2 换模型、空格暂停、R 重播、ESC 退出；
 `python anim.py 0 0.35 still` 是固定模型号 / 起始进度 / 定格，方便截图回归。
