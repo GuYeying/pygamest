@@ -110,6 +110,54 @@ fn unpack_multibody_joint(v: u64) -> MultibodyJointHandle {
     MultibodyJointHandle::from_raw_parts(v as u32, (v >> 32) as u32)
 }
 
+/// IK 位移按关节限位夹紧（**rapier 的 multibody IK 完全不看 limits**：
+/// 远目标会把广义坐标推过限位且逐帧无限累积——物理步的限位约束再把关节
+/// 猛拽回来，表现就是"够不到目标时疯狂旋转、目标拉近也恢复不了"。此处把
+/// 每个自由度的位移裁到 `[min, max]`，IK 解出的姿态永远合法）。
+///
+/// 同时做**主动集**标记：某个自由度这一解要往限位外走，就把它记进
+/// `blocked`（下一轮重解时该节冻结），否则三个关节一起顶死在限位角落，
+/// 目标拉近后也解不出来（只会原地卡住）。
+///
+/// 返回是否新增了被限位拦下的自由度（调用方据此决定要不要重解）。
+fn clamp_ik_disp_to_limits(
+    mb: &rapier_starfish_debug::dim2::prelude::Multibody,
+    branch: &[usize],
+    disp: &mut [f32],
+    blocked: &mut [bool],
+) -> bool {
+    let mut hit = false;
+    for id in branch {
+        let Some(link) = mb.link(*id) else { continue };
+        let joint = &link.joint;
+        let locked = joint.data.locked_axes.bits();
+        let limited = joint.data.limit_axes.bits();
+        let coords = joint.coords();
+        let mut k = 0usize; // 自由自由度序号（坐标轴 → 广义坐标列）
+        for axis in 0..3 {
+            let bit = 1u8 << axis;
+            if locked & bit != 0 {
+                continue;
+            }
+            if limited & bit != 0 {
+                let lim = joint.data.limits[axis];
+                let q = coords[axis];
+                let i = link.assembly_id() + k;
+                let want = q + disp[i];
+                if (disp[i] > 0.0 && want > lim.max) || (disp[i] < 0.0 && want < lim.min) {
+                    if !blocked[*id] {
+                        blocked[*id] = true;
+                        hit = true;
+                    }
+                }
+                disp[i] = want.clamp(lim.min, lim.max) - q;
+            }
+            k += 1;
+        }
+    }
+    hit
+}
+
 /// 轴名 → JointAxis（关节运行时改限位/马达用；2D 只有 x/y 平移 + x 转角）
 fn joint_axis_2d(
     name: &str,
@@ -2399,6 +2447,18 @@ impl PyPhysicsWorld {
         };
         // 带 offset 时解两遍：第一遍按当前朝向反推刚体原点，第二遍用解出
         // 的朝向修正（否则指尖会偏移 ≈ |offset|·Δ角）
+        let branch = mb.kinematic_branch(link_id.id);
+        // 起始先把历史越限量拉回限位（修复前跑出来的姿态可能已在限位外，
+        // 不先归位则第一步就与限位约束对拽）
+        {
+            let mut pre = SfDVector::zeros(mb.ndofs());
+            let mut scratch = vec![false; mb.num_links()];
+            clamp_ik_disp_to_limits(mb, &branch, pre.as_mut_slice(), &mut scratch);
+            if pre.iter().any(|v| *v != 0.0) {
+                mb.apply_displacements(pre.as_slice());
+                mb.forward_kinematics(bodies, true);
+            }
+        }
         for _ in 0..if offset.x == 0.0 && offset.y == 0.0 { 1 } else { 2 } {
             let cur = mb
                 .link(link_id.id)
@@ -2408,11 +2468,27 @@ impl PyPhysicsWorld {
             let (s, c) = angle.sin_cos();
             let (ox, oy) = (offset.x * c - offset.y * s, offset.x * s + offset.y * c);
             let target_pose = SfPose::new(Vector::new(target_world.x - ox, target_world.y - oy), angle);
-            // 位移每帧重算（inverse_kinematics 覆写该向量，不累加）
-            let mut disp = SfDVector::zeros(mb.ndofs());
-            mb.inverse_kinematics(bodies, link_id.id, &options, &target_pose, |_| true, &mut disp);
-            mb.apply_displacements(disp.as_slice());
-            mb.forward_kinematics(bodies, true);
+            // 主动集重解：顶到限位的关节冻结后重解，让剩下的关节补上——
+            // 否则全链在限位角落一起卡死（目标拉近也不动）
+            let mut blocked = vec![false; mb.num_links()];
+            for _pass in 0..4 {
+                // 位移每帧重算（inverse_kinematics 覆写该向量，不累加）
+                let mut disp = SfDVector::zeros(mb.ndofs());
+                mb.inverse_kinematics(
+                    bodies,
+                    link_id.id,
+                    &options,
+                    &target_pose,
+                    |l| !blocked[l.link_id()],
+                    &mut disp,
+                );
+                let hit = clamp_ik_disp_to_limits(mb, &branch, disp.as_mut_slice(), &mut blocked);
+                mb.apply_displacements(disp.as_slice());
+                mb.forward_kinematics(bodies, true);
+                if !hit {
+                    break;
+                }
+            }
         }
         if args.damp_velocity.unwrap_or(true) {
             mb.generalized_velocity_mut().fill(0.0);
