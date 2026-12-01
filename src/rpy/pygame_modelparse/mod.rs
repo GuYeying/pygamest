@@ -46,6 +46,13 @@ pub mod pygame_modelparse {
         pub(crate) layout: Option<PyObjectRef>,
     }
 
+    /// mesh 收参（arrays=False 时不造扁平数组，只给元数据）
+    #[derive(FromArgs)]
+    pub(crate) struct MeshArgs {
+        #[pyarg(any, optional)]
+        pub(crate) arrays: Option<bool>,
+    }
+
     /// vertex_bytes 的顶点属性语义
     #[derive(Clone, Copy)]
     enum Attr {
@@ -192,14 +199,20 @@ pub mod pygame_modelparse {
             self.doc.triangles() as i64
         }
 
-        /// mesh() -> dict：默认场景**静态姿态**展平成一份三角面
+        /// mesh(arrays=True) -> dict：默认场景**静态姿态**展平成一份三角面
         /// （节点变换/实例/morph/skin 全部烘进去）后的数组：
         /// positions/normals/uvs/colors 为 f32 平铺、indices 为 u32 索引，
         /// 多 primitive 已按顶点基址重新编号并拼接；groups 给出每个
         /// primitive 的索引区间与材质号（分材质绘制用）。不绘制任何面
         /// 时抛 ValueError。
+        ///
+        /// `arrays=False` 省掉那 7 条扁平 list（positions/normals/uvs/
+        /// colors/indices/joints/weights），只留 bones/groups/bounds 等元
+        /// 数据——纯渲染的调用方用 `vertex_bytes()` + `index_bytes()`
+        /// 就能建网格，不必让几万个 PyFloat 在解释器里过一遍。
         #[pymethod]
-        fn mesh(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+        fn mesh(&self, args: MeshArgs, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let arrays = args.arrays.unwrap_or(true);
             let m = self
                 .doc
                 .flatten(Pose::Rest)
@@ -313,29 +326,66 @@ pub mod pygame_modelparse {
                 .set_item("radius", vm.ctx.new_float(r2.sqrt() as f64).into(), vm)
                 .map_err(|e| vm.new_runtime_error(format!("bounds.radius 写入失败: {e:?}")))?;
             set("bounds", bounds.into())?;
-            set("positions", floats(vm, positions.iter()))?;
-            set("normals", floats(vm, normals.iter()))?;
-            set("uvs", floats(vm, uvs.iter()))?;
-            set("colors", floats(vm, colors.iter()))?;
-            set(
-                "indices",
-                vm.ctx
-                    .new_list(
-                        indices
-                            .iter()
-                            .map(|i| PyObjectRef::from(vm.ctx.new_int(*i as i64)))
-                            .collect(),
-                    )
-                    .into(),
-            )?;
+            // arrays=False：只要元数据（bones/groups/bounds）+ 两条 bytes 口
+            // 就能建网格，那 6 条扁平 list 就别造了——几万个 PyFloat 塞进
+            // PyList 是这里最贵的一步，纯渲染的调用方根本用不上。
+            if arrays {
+                set("positions", floats(vm, positions.iter()))?;
+                set("normals", floats(vm, normals.iter()))?;
+                set("uvs", floats(vm, uvs.iter()))?;
+                set("colors", floats(vm, colors.iter()))?;
+                set(
+                    "indices",
+                    vm.ctx
+                        .new_list(
+                            indices
+                                .iter()
+                                .map(|i| PyObjectRef::from(vm.ctx.new_int(*i as i64)))
+                                .collect(),
+                        )
+                        .into(),
+                )?;
+                set("joints", floats(vm, joints.iter()))?;
+                set("weights", floats(vm, weights.iter()))?;
+            }
             set("prims", vm.ctx.new_int(m.prims.len() as i64).into())?;
             set("vertices", vm.ctx.new_int((positions.len() / 3) as i64).into())?;
             set("groups", vm.ctx.new_list(groups).into())?;
             set("materials", vm.ctx.new_int(m.materials.len() as i64).into())?;
-            set("joints", floats(vm, joints.iter()))?;
-            set("weights", floats(vm, weights.iter()))?;
             set("bones", bone_list(&m, vm)?)?;
             Ok(d.into())
+        }
+
+        /// index_bytes() -> list[bytes]：每个分组的索引已减好
+        /// `vertex_start` 基址、按 u16 小端打包，直接喂
+        /// `ac.mesh(..., index_bytes=...)`；配 `mesh(arrays=False)` 用，
+        /// 索引就不必在 Python 里过一遍 list。
+        #[pymethod]
+        fn index_bytes(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let m = self
+                .doc
+                .flatten(Pose::Rest)
+                .map_err(|e| vm.new_value_error(format!("展平失败: {e:?}")))?
+                .ok_or_else(|| vm.new_value_error("该模型不绘制任何三角面（空场景？）"))?;
+            let mut out: Vec<PyObjectRef> = Vec::with_capacity(m.prims.len());
+            let mut base = 0u32;
+            for p in &m.prims {
+                let mut buf: Vec<u8> = Vec::with_capacity(p.indices.len() * 2);
+                for i in p.indices.iter() {
+                    let local = i
+                        .checked_sub(base)
+                        .filter(|v| *v <= u16::MAX as u32)
+                        .ok_or_else(|| {
+                            vm.new_value_error(format!(
+                            "分组顶点数超过 65535（索引 {i} 减基址 {base} 装不进 u16）——该分组要自己分块"
+                        ))
+                        })?;
+                    buf.extend_from_slice(&(local as u16).to_le_bytes());
+                }
+                out.push(vm.ctx.new_bytes(buf).into());
+                base += p.positions.len() as u32;
+            }
+            Ok(vm.ctx.new_list(out).into())
         }
 
         /// vertex_bytes(layout) -> list[bytes]：把每个分组（group）的顶点按
