@@ -1181,7 +1181,9 @@ pub(crate) mod render {
             data: PyObjectRef,
             vm: &VirtualMachine,
         ) -> PyResult<()> {
-            let bytes = if let Some(m) = data.downcast_ref::<PyMat4>() {
+            let bytes = if let Some(a) = data.downcast_ref::<PyArray>() {
+                a.view().to_vec()
+            } else if let Some(m) = data.downcast_ref::<PyMat4>() {
                 m.0.get()
                     .to_cols_array()
                     .iter()
@@ -1532,6 +1534,286 @@ pub(crate) mod render {
         #[pymethod]
         fn vertex_buffer_size(&self) -> u64 {
             self.inner.vertex_buffer().size()
+        }
+    }
+
+    // ── Array：Rust↔Python 大数据句柄（f32 / u16 / u32）──────────
+    /// 元素类型（决定宽度与解码方式）。
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum ArrayDtype {
+        F32,
+        U16,
+        U32,
+    }
+
+    impl ArrayDtype {
+        pub(crate) fn size(self) -> usize {
+            match self {
+                Self::F32 => 4,
+                Self::U16 => 2,
+                Self::U32 => 4,
+            }
+        }
+
+        pub(crate) fn name(self) -> &'static str {
+            match self {
+                Self::F32 => "f32",
+                Self::U16 => "u16",
+                Self::U32 => "u32",
+            }
+        }
+
+        pub(crate) fn parse(s: &str) -> Option<Self> {
+            match s {
+                "f32" | "float32" => Some(Self::F32),
+                "u16" | "uint16" => Some(Self::U16),
+                "u32" | "uint32" => Some(Self::U32),
+                _ => None,
+            }
+        }
+    }
+
+    /// Array：大数据句柄——数据在 Rust（`Rc<Vec<u8>>`），py 侧只有一个
+    /// 句柄。`slice()` 是视图（共享存储，零拷贝），只有 `bytes()` /
+    /// `tolist()` 才发生拷贝。`ac.mesh` / `ac.update_mesh` /
+    /// `ac.write_buffer` 直接认它，全程不产生逐元素 py 对象。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame.render", name = "Array", unhashable = true)]
+    pub(crate) struct PyArray {
+        pub(crate) data: std::rc::Rc<Vec<u8>>,
+        /// 起始字节偏移（视图用）
+        pub(crate) off: usize,
+        /// 元素个数
+        pub(crate) count: usize,
+        pub(crate) dtype: ArrayDtype,
+    }
+
+    impl std::fmt::Debug for PyArray {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "Array({} × {})", self.count, self.dtype.name())
+        }
+    }
+
+    impl PyArray {
+        /// 视图字节（不拷贝）。
+        pub(crate) fn view(&self) -> &[u8] {
+            let n = self.count * self.dtype.size();
+            &self.data[self.off..self.off + n]
+        }
+
+        pub(crate) fn from_bytes(data: Vec<u8>, dtype: ArrayDtype) -> Self {
+            let count = data.len() / dtype.size();
+            Self {
+                data: std::rc::Rc::new(data),
+                off: 0,
+                count,
+                dtype,
+            }
+        }
+
+        fn norm(&self, i: i64, vm: &VirtualMachine) -> PyResult<usize> {
+            let n = self.count as i64;
+            let j = if i < 0 { n + i } else { i };
+            if j < 0 || j >= n {
+                Err(vm.new_index_error(format!(
+                    "Array 下标 {i} 越界（共 {} 个）",
+                    self.count
+                )))
+            } else {
+                Ok(j as usize)
+            }
+        }
+
+        fn elem(&self, i: usize) -> f64 {
+            let s = self.dtype.size();
+            let b = &self.data[self.off + i * s..self.off + (i + 1) * s];
+            match self.dtype {
+                ArrayDtype::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+                ArrayDtype::U16 => u16::from_le_bytes([b[0], b[1]]) as f64,
+                ArrayDtype::U32 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+            }
+        }
+    }
+
+    #[derive(FromArgs)]
+    pub(crate) struct ArrayArgs {
+        /// list[数] 或 bytes
+        #[pyarg(any)]
+        values: PyObjectRef,
+        /// "f32"（默认）/ "u16" / "u32"；传 bytes 时必须给
+        #[pyarg(named, optional)]
+        dtype: Option<String>,
+    }
+
+    impl rustpython_vm::types::Constructor for PyArray {
+        type Args = ArrayArgs;
+
+        fn py_new(
+            _cls: &rustpython_vm::Py<rustpython_vm::builtins::PyType>,
+            args: Self::Args,
+            vm: &VirtualMachine,
+        ) -> PyResult<Self> {
+            use rustpython_vm::builtins::PyBytes;
+            use rustpython_vm::convert::TryFromObject;
+
+            let dt = match args.dtype.as_deref() {
+                None => ArrayDtype::F32,
+                Some(s) => ArrayDtype::parse(s)
+                    .ok_or_else(|| vm.new_value_error(format!("dtype 须 f32/u16/u32，得 {s:?}")))?,
+            };
+            if let Some(b) = args.values.downcast_ref::<PyBytes>() {
+                let raw = b.as_bytes();
+                if raw.len() % dt.size() != 0 {
+                    return Err(vm.new_value_error(format!(
+                        "bytes 长度 {} 不是 {} 字节的整数倍",
+                        raw.len(),
+                        dt.size()
+                    )));
+                }
+                return Ok(Self::from_bytes(raw.to_vec(), dt));
+            }
+            let mut out: Vec<u8> = Vec::new();
+            match dt {
+                ArrayDtype::F32 => {
+                    let v: Vec<f64> = vm
+                        .extract_elements_with(&args.values, |o| f64::try_from_object(vm, o.to_owned()))?;
+                    out.reserve(v.len() * 4);
+                    for x in v {
+                        out.extend_from_slice(&(x as f32).to_le_bytes());
+                    }
+                }
+                ArrayDtype::U16 => {
+                    let v: Vec<i64> = vm
+                        .extract_elements_with(&args.values, |o| i64::try_from_object(vm, o.to_owned()))?;
+                    out.reserve(v.len() * 2);
+                    for x in v {
+                        let y = u16::try_from(x)
+                            .map_err(|_| vm.new_value_error(format!("{x} 超出 u16 范围")))?;
+                        out.extend_from_slice(&y.to_le_bytes());
+                    }
+                }
+                ArrayDtype::U32 => {
+                    let v: Vec<i64> = vm
+                        .extract_elements_with(&args.values, |o| i64::try_from_object(vm, o.to_owned()))?;
+                    out.reserve(v.len() * 4);
+                    for x in v {
+                        let y = u32::try_from(x)
+                            .map_err(|_| vm.new_value_error(format!("{x} 超出 u32 范围")))?;
+                        out.extend_from_slice(&y.to_le_bytes());
+                    }
+                }
+            }
+            Ok(Self::from_bytes(out, dt))
+        }
+    }
+
+    #[pyclass(with(Constructor))]
+    impl PyArray {
+        /// dtype -> str（"f32" / "u16" / "u32"）
+        #[pygetset]
+        fn dtype(&self) -> String {
+            self.dtype.name().to_owned()
+        }
+
+        /// len() -> int：元素个数。
+        #[pymethod]
+        fn len(&self) -> usize {
+            self.count
+        }
+
+        /// at(i) -> 元素（f32 给 float，u16/u32 给 int；负下标从尾部算）
+        #[pymethod]
+        fn at(&self, i: i64, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let j = self.norm(i, vm)?;
+            let v = self.elem(j);
+            Ok(match self.dtype {
+                ArrayDtype::F32 => vm.ctx.new_float(v).into(),
+                _ => vm.ctx.new_int(v as i64).into(),
+            })
+        }
+
+        /// slice(start, count) -> Array：视图（共享存储，零拷贝）。
+        #[pymethod]
+        fn slice(&self, start: i64, count: i64, vm: &VirtualMachine) -> PyResult<PyRef<Self>> {
+            let n = self.count as i64;
+            if start < 0 || count < 0 || start + count > n {
+                return Err(vm.new_index_error(format!("slice({start}, {count}) 超出 0..{n}")));
+            }
+            Ok(Self {
+                data: self.data.clone(),
+                off: self.off + start as usize * self.dtype.size(),
+                count: count as usize,
+                dtype: self.dtype,
+            }
+            .into_ref(&vm.ctx))
+        }
+
+        /// tolist() -> list：整份（才发生逐元素转换）。
+        #[pymethod]
+        fn tolist(&self, vm: &VirtualMachine) -> PyObjectRef {
+            let items: Vec<PyObjectRef> = (0..self.count)
+                .map(|i| {
+                    let v = self.elem(i);
+                    match self.dtype {
+                        ArrayDtype::F32 => vm.ctx.new_float(v).into(),
+                        _ => vm.ctx.new_int(v as i64).into(),
+                    }
+                })
+                .collect();
+            vm.ctx.new_list(items).into()
+        }
+
+        /// bytes() -> bytes：LE 原始字节（一次 memcpy）。
+        #[pymethod]
+        fn bytes(&self, vm: &VirtualMachine) -> PyObjectRef {
+            vm.ctx.new_bytes(self.view().to_vec()).into()
+        }
+
+        /// chunks(n) -> list[bytes]：每块 n 个元素（大模型分块喂，不逐元素）。
+        #[pymethod]
+        fn chunks(&self, n: i64, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            if n <= 0 {
+                return Err(vm.new_value_error("chunks(n) 的 n 要 > 0"));
+            }
+            let size = self.dtype.size();
+            let step = n as usize;
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < self.count {
+                let take = step.min(self.count - i);
+                let b = self.view()[i * size..(i + take) * size].to_vec();
+                out.push(vm.ctx.new_bytes(b).into());
+                i += take;
+            }
+            Ok(vm.ctx.new_list(out).into())
+        }
+
+        /// to_u16() -> Array[u16]：收窄（越界报错，不回绕）。
+        #[pymethod]
+        fn to_u16(&self, vm: &VirtualMachine) -> PyResult<PyRef<Self>> {
+            let mut out: Vec<u8> = Vec::with_capacity(self.count * 2);
+            for i in 0..self.count {
+                let x = self.elem(i) as i64;
+                let y = u16::try_from(x).map_err(|_| {
+                    vm.new_value_error(format!("第 {i} 个元素 {x} 超出 u16（65535）——改用 to_u32"))
+                })?;
+                out.extend_from_slice(&y.to_le_bytes());
+            }
+            Ok(Self::from_bytes(out, ArrayDtype::U16).into_ref(&vm.ctx))
+        }
+
+        /// to_u32() -> Array[u32]：放宽。
+        #[pymethod]
+        fn to_u32(&self, vm: &VirtualMachine) -> PyResult<PyRef<Self>> {
+            let mut out: Vec<u8> = Vec::with_capacity(self.count * 4);
+            for i in 0..self.count {
+                let x = self.elem(i) as i64;
+                let y = u32::try_from(x)
+                    .map_err(|_| vm.new_value_error(format!("第 {i} 个元素 {x} 超出 u32")))?;
+                out.extend_from_slice(&y.to_le_bytes());
+            }
+            Ok(Self::from_bytes(out, ArrayDtype::U32).into_ref(&vm.ctx))
         }
     }
 
