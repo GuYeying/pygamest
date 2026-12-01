@@ -1716,6 +1716,15 @@ pub(crate) mod render {
             Self::from_bytes(bytes, ArrayDtype::U32).into_ref(&vm.ctx).into()
         }
 
+        /// u16 切片 → Array（live2d / spine 的索引本来就是 u16）
+        pub(crate) fn from_u16(vm: &VirtualMachine, v: &[u16]) -> PyObjectRef {
+            let mut bytes: Vec<u8> = Vec::with_capacity(v.len() * 2);
+            for x in v {
+                bytes.extend_from_slice(&x.to_le_bytes());
+            }
+            Self::from_bytes(bytes, ArrayDtype::U16).into_ref(&vm.ctx).into()
+        }
+
         fn norm(&self, i: i64, vm: &VirtualMachine) -> PyResult<usize> {
             let n = self.count as i64;
             let j = if i < 0 { n + i } else { i };

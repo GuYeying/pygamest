@@ -40,6 +40,7 @@ pub mod pygame_live2d {
     use std::path::{Path, PathBuf};
 
     // 内层模块与 crate 同名——`::` 全路径别名（pygame_spine 同款）
+    use crate::rpy::pygame::render::render::PyArray;
     use ::pygame_live2d as l2d;
 
     /// Live2DModel（静态数据面——canvas / meshes / textures）
@@ -203,35 +204,26 @@ pub mod pygame_live2d {
         scale: Option<ArgIntoFloat>,
     }
 
-    /// mesh 元组组装（静态面/运行时面共用——positions/uvs 扁平 f32 +
-    /// indices u16 + 纹理索引 + 不透明度）。
+    /// mesh 元组组装（静态面/运行时面共用——positions/uvs 扁平 f32 Array +
+    /// indices u16 Array + 纹理索引 + 不透明度）。句柄不出 py 堆：运行时面
+    /// 每帧都调，原来每个 drawable 要造几百个 PyFloat。
     fn mesh_tuple(
         vm: &VirtualMachine,
         m: &l2d::moc3::Moc3DrawableMesh,
     ) -> PyObjectRef {
-        let pos: Vec<PyObjectRef> = m
-            .vertices()
-            .iter()
-            .flat_map(|v| v.position())
-            .map(|v| vm.ctx.new_float(v as f64).into())
-            .collect();
-        let uvs: Vec<PyObjectRef> = m
-            .vertices()
-            .iter()
-            .flat_map(|v| v.uv())
-            .map(|v| vm.ctx.new_float(v as f64).into())
-            .collect();
-        let idx: Vec<PyObjectRef> = m
-            .indices()
-            .iter()
-            .map(|t| vm.ctx.new_int(*t as i64).into())
-            .collect();
+        let verts = m.vertices();
+        let mut pos: Vec<f32> = Vec::with_capacity(verts.len() * 2);
+        let mut uvs: Vec<f32> = Vec::with_capacity(verts.len() * 2);
+        for v in verts {
+            pos.extend_from_slice(&v.position());
+            uvs.extend_from_slice(&v.uv());
+        }
         vm.new_tuple((
             m.texture_index(),
             m.opacity() as f64,
-            PyObjectRef::from(vm.ctx.new_list(pos)),
-            PyObjectRef::from(vm.ctx.new_list(uvs)),
-            PyObjectRef::from(vm.ctx.new_list(idx)),
+            PyArray::from_f32(vm, &pos),
+            PyArray::from_f32(vm, &uvs),
+            PyArray::from_u16(vm, m.indices()),
         ))
         .into()
     }

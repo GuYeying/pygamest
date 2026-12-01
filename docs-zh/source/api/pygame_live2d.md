@@ -66,7 +66,10 @@ drawable 网格数。
 
 ##### <span class="c-func">mesh(i) -> (texture_index, opacity, positions, uvs, indices)</span>
 
-网格数据流（positions/uvs 扁平 f32；indices u16）。
+网格数据流：`positions` / `uvs` 是 f32 `Array`（扁平 xy），`indices` 是 u16
+`Array`。每帧调也只是造三个句柄，不产生逐元素 `PyFloat`（Hiyori 134 个
+drawable 全量取一遍 0.15 ms）；要 python 列表自己 `tolist()`。直接喂：
+`ac.mesh(["float32x2", "float32x2"], vertices=…, indices=idx)`。
 
 ##### <span class="c-func">texture_count() -> int</span>
 
