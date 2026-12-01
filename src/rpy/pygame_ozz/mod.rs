@@ -152,18 +152,32 @@ pub mod pygame_ozz {
             Ok(PyArray::from_f32(vm, &vals))
         }
 
-        /// joint_positions_xy() -> list[(x, y)]：关节世界位（上一次
-        /// sample 的缓存——骨骼可视化 / 平面投影的消费形态）。
+        /// joint_positions_xy() -> Array[f32]：关节世界位（**平铺 x,y**，
+        /// 2×关节数 个数；上一次 sample 的缓存）——自绘/投影的消费形态。
+        /// 只算包围盒请用 joint_bounds_xy()，别把坐标搬出来再求 min/max。
         #[pymethod]
         fn joint_positions_xy(&self, vm: &VirtualMachine) -> PyObjectRef {
-            let items: Vec<PyObjectRef> = self
-                .inner
-                .borrow()
-                .joint_positions_xy()
-                .into_iter()
-                .map(|(x, y)| vm.new_tuple((x as f64, y as f64)).into())
-                .collect();
-            PyObjectRef::from(vm.ctx.new_list(items))
+            let pos = self.inner.borrow().joint_positions_xy();
+            let mut flat: Vec<f32> = Vec::with_capacity(pos.len() * 2);
+            for (x, y) in pos {
+                flat.push(x);
+                flat.push(y);
+            }
+            PyArray::from_f32(vm, &flat)
+        }
+
+        /// joint_bounds_xy() -> tuple[float, float, float, float] | None：
+        /// 关节 xy 包围盒 (minx, miny, maxx, maxy)——自适应缩放的调用方
+        /// 只要这 4 个数。未 sample 时各骨都在原点，给 (0,0,0,0)，
+        /// 所以请在 sample() 之后取。
+        #[pymethod]
+        fn joint_bounds_xy(&self, vm: &VirtualMachine) -> PyObjectRef {
+            match self.inner.borrow().joint_bounds_xy() {
+                Some((x0, y0, x1, y1)) => vm
+                    .new_tuple((x0 as f64, y0 as f64, x1 as f64, y1 as f64))
+                    .into(),
+                None => vm.ctx.none(),
+            }
         }
 
         /// joint_parents() -> list[int]：父关节索引表（骨序；根 = -1）。

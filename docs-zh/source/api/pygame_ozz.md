@@ -177,9 +177,27 @@ ac.write_buffer(bones_buf, player.model_matrices_padded(MAX_BONES))
 
 骨数超过 `max_bones` 抛 `ValueError`（截断会静默画出错画面，不干）。
 
-##### <span class="c-func">joint_positions_xy() -> list[tuple[float, float]]</span>
+##### <span class="c-func">joint_positions_xy() -> render.Array</span>
 
-返回全部关节的世界坐标 `[(x, y), ...]`（骨序同上）——自投影或自绘用。
+返回全部关节的世界坐标（骨序同上）——**平铺 x,y**，长度 = 2×关节数，
+f32 `Array`：自投影或自绘用。`tolist()` 之后就是
+`[x0, y0, x1, y1, ...]`，第 i 个关节在 `[2i]` / `[2i+1]`。
+
+只要包围盒就别走这个——用 `joint_bounds_xy()`：
+
+##### <span class="c-func">joint_bounds_xy() -> tuple[float, float, float, float]</span>
+
+关节 xy 包围盒 `(minx, miny, maxx, maxy)`，自适应缩放的调用方只要这
+4 个数。未 `sample()` 时各骨都在原点，给 `(0, 0, 0, 0)`——请在
+`sample()` 之后取。
+
+```python
+minx, miny, maxx, maxy = player.joint_bounds_xy()
+scale = min(380.0 / max(1e-3, maxx - minx), 420.0 / max(1e-3, maxy - miny))
+```
+
+实测 67 骨：`joint_bounds_xy()` 0.5 µs；老路（`joint_positions_xy()` 拿
+坐标再在 Python 扫 min/max）17 µs。
 
 ##### <span class="c-func">joint_parents() -> list[int]</span>
 
