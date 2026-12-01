@@ -26,6 +26,7 @@ use rustpython_vm::{PyPayload, PyRef, PyResult, VirtualMachine};
 #[pymodule(name = "pygame_modelparse")]
 pub mod pygame_modelparse {
     use super::*;
+    use crate::rpy::pygame::render::render::ArrayDtype;
     use rustpython_vm::builtins::{PyBytesRef, PyStrRef};
     use rustpython_vm::PyObjectRef;
 
@@ -40,11 +41,9 @@ pub mod pygame_modelparse {
         pub(crate) fps: Option<PyObjectRef>,
     }
 
-    /// mesh 收参（arrays=False 不造扁平数组；layout 给了就顺带出 GPU 字节）
+    /// mesh 收参（layout 给了就顺带出 GPU 字节）
     #[derive(FromArgs)]
     pub(crate) struct MeshArgs {
-        #[pyarg(any, optional)]
-        pub(crate) arrays: Option<bool>,
         #[pyarg(any, optional)]
         pub(crate) layout: Option<PyObjectRef>,
     }
@@ -78,6 +77,47 @@ pub mod pygame_modelparse {
     fn floats<'a>(vm: &VirtualMachine, it: impl Iterator<Item = &'a f32>) -> PyObjectRef {
         let v: Vec<PyObjectRef> = it.map(|x| vm.ctx.new_float(*x as f64).into()).collect();
         vm.ctx.new_list(v).into()
+    }
+
+    /// f32 切片 → Array 句柄：转字节进 Rc 就完事，不产生任何 PyFloat
+    fn f32_array(vm: &VirtualMachine, v: &[f32]) -> PyObjectRef {
+        let mut bytes: Vec<u8> = Vec::with_capacity(v.len() * 4);
+        for x in v {
+            bytes.extend_from_slice(&x.to_le_bytes());
+        }
+        let count = v.len();
+        crate::rpy::pygame::render::render::PyArray {
+            data: std::rc::Rc::new(bytes),
+            off: 0,
+            count,
+            dtype: crate::rpy::pygame::render::render::ArrayDtype::F32,
+        }
+        .into_ref(&vm.ctx)
+        .into()
+    }
+
+    /// u32 索引 → Array（dtype=U16 时按调用方判过的「顶点数 ≤65535」截断）
+    fn index_array(
+        vm: &VirtualMachine,
+        v: &[u32],
+        dtype: crate::rpy::pygame::render::render::ArrayDtype,
+    ) -> PyObjectRef {
+        let mut bytes: Vec<u8> = Vec::with_capacity(v.len() * dtype.size());
+        for &i in v {
+            match dtype {
+                ArrayDtype::U16 => bytes.extend_from_slice(&(i as u16).to_le_bytes()),
+                _ => bytes.extend_from_slice(&i.to_le_bytes()),
+            }
+        }
+        let count = v.len();
+        crate::rpy::pygame::render::render::PyArray {
+            data: std::rc::Rc::new(bytes),
+            off: 0,
+            count,
+            dtype,
+        }
+        .into_ref(&vm.ctx)
+        .into()
     }
 
     /// 列主 16 元素矩阵相乘：返回 a·b
@@ -203,25 +243,25 @@ pub mod pygame_modelparse {
             self.doc.triangles() as i64
         }
 
-        /// mesh(arrays=True, layout=None) -> dict：默认场景**静态姿态**展平成
-        /// 一份三角面（节点变换/实例/morph/skin 全部烘进去）后的数组：
-        /// positions/normals/uvs/colors 为 f32 平铺、indices 为 u32 索引，
-        /// 多 primitive 已按顶点基址重新编号并拼接；groups 给出每个
-        /// primitive 的索引区间与材质号（分材质绘制用）。不绘制任何面
-        /// 时抛 ValueError。
+        /// mesh(layout=None) -> dict：默认场景**静态姿态**展平成一份三角面
+        ///（节点变换/实例/morph/skin 全部烘进去）后的数据。多 primitive 已
+        /// 按顶点基址重新编号并拼接；groups 给出每个 primitive 的索引区间与
+        /// 材质号（分材质绘制用）。不绘制任何面时抛 ValueError。
         ///
-        /// 两个参数都是「按需取」，**展平只做这一遍**：
-        /// - `arrays=False` 省掉那 7 条扁平 list（positions/normals/uvs/
-        ///   colors/indices/joints/weights），只留 bones/groups/bounds 等
-        ///   元数据——几万个 PyFloat 塞进 PyList 是这里最贵的一步。
-        /// - `layout=["position", ...]` 额外给 `vertex_bytes` / `index_bytes`
-        ///   两条 bytes 列表（每分组一条，顺序同 groups；索引基址已减），
-        ///   直接喂 `ac.mesh(layout, vertices_bytes=..., index_bytes=...)`。
-        ///   属性名可取 position(3) / normal(3) / uv(2) / color(3) /
-        ///   joints(4) / weights(4)，顺序即字节顺序，缺省的按上面的规则补。
+        /// 六条属性是 `pygame.render.Array` 句柄而不是 list——positions /
+        /// normals / uvs / colors / joints / weights 为 f32，indices 为 u16
+        ///（>65535 顶点时 u32，看 dtype）。数据一直躺在 Rust 里，py 侧只有
+        /// 一个句柄；要逐元素处理才 `arr.tolist()`，那一步才付 PyFloat 的代价。
+        /// 六条是**分属性平铺**的，喂 GPU 请用下面的 layout 口（那里已经是
+        /// 交错好的字节）；单属性网格也可以直接 `ac.mesh([...], vertices=arr)`。
+        ///
+        /// `layout=["position", ...]` 额外给 `vertex_bytes` / `index_bytes`
+        /// 两条 bytes 列表（每分组一条，顺序同 groups；索引基址已减），直接喂
+        /// `ac.mesh(layout, vertices_bytes=..., index_bytes=...)`——不走 Array，
+        /// 也不产生任何逐元素对象。属性名可取 position(3) / normal(3) / uv(2) /
+        /// color(3) / joints(4) / weights(4)，顺序即字节顺序。
         #[pymethod]
         fn mesh(&self, args: MeshArgs, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
-            let arrays = args.arrays.unwrap_or(true);
             let m = self
                 .doc
                 .flatten(Pose::Rest)
@@ -344,28 +384,21 @@ pub mod pygame_modelparse {
                 .set_item("radius", vm.ctx.new_float(r2.sqrt() as f64).into(), vm)
                 .map_err(|e| vm.new_runtime_error(format!("bounds.radius 写入失败: {e:?}")))?;
             set("bounds", bounds.into())?;
-            // arrays=False：只要元数据（bones/groups/bounds）+ 两条 bytes 口
-            // 就能建网格，那 6 条扁平 list 就别造了——几万个 PyFloat 塞进
-            // PyList 是这里最贵的一步，纯渲染的调用方根本用不上。
-            if arrays {
-                set("positions", floats(vm, positions.iter()))?;
-                set("normals", floats(vm, normals.iter()))?;
-                set("uvs", floats(vm, uvs.iter()))?;
-                set("colors", floats(vm, colors.iter()))?;
-                set(
-                    "indices",
-                    vm.ctx
-                        .new_list(
-                            indices
-                                .iter()
-                                .map(|i| PyObjectRef::from(vm.ctx.new_int(*i as i64)))
-                                .collect(),
-                        )
-                        .into(),
-                )?;
-                set("joints", floats(vm, joints.iter()))?;
-                set("weights", floats(vm, weights.iter()))?;
-            }
+            // 六条属性一律走 Array 句柄：数据本来就在这几个 Vec 里，转成字节
+            // 塞进 Rc 就完事，不产生任何 PyFloat。要逐元素处理由调用方自己
+            // tolist()——那是他的选择，不是每次载入都要交的税。
+            set("positions", f32_array(vm, &positions))?;
+            set("normals", f32_array(vm, &normals))?;
+            set("uvs", f32_array(vm, &uvs))?;
+            set("colors", f32_array(vm, &colors))?;
+            let idx_dtype = if positions.len() / 3 > u16::MAX as usize {
+                ArrayDtype::U32
+            } else {
+                ArrayDtype::U16
+            };
+            set("indices", index_array(vm, &indices, idx_dtype))?;
+            set("joints", f32_array(vm, &joints))?;
+            set("weights", f32_array(vm, &weights))?;
             // layout 给了就把 GPU 直喂的两条 bytes 也造出来：展平 / 合并
             // 都在上面做完了，这里只是按属性顺序重排一遍，不再碰文档。
             if let Some(obj) = &args.layout {

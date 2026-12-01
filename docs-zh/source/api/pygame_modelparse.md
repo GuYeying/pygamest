@@ -74,25 +74,25 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 
 展平后的顶点数（含展平开销，算一次）。
 
-#### <span class="c-func">mesh(arrays=True, layout=None) -> dict</span>
+#### <span class="c-func">mesh(layout=None) -> dict</span>
 
 静态姿态展平成一份三角面后的数组出口（**展平只做一遍**，两个参数都是
 按需取）：
 
 | 键 | 类型 | 说明 |
 |---|---|---|
-| `positions` | `list[float]` | 平铺 xyz（长度 = 顶点数×3） |
-| `normals` | `list[float]` | 平铺 xyz；源里没有则补 0 |
-| `uvs` | `list[float]` | 平铺 uv；源里没有则补 0 |
-| `colors` | `list[float]` | 平铺 **rgb**（顶点色，alpha 走材质）；源里没有则补 1 |
-| `indices` | `list[int]` | u32 索引，多 primitive 已按顶点基址重编号拼接 |
+| `positions` | `Array` | 平铺 xyz（长度 = 顶点数×3），f32 句柄 |
+| `normals` | `Array` | 平铺 xyz；源里没有则补 0 |
+| `uvs` | `Array` | 平铺 uv；源里没有则补 0 |
+| `colors` | `Array` | 平铺 **rgb**（顶点色，alpha 走材质）；源里没有则补 1 |
+| `indices` | `Array` | u16 索引（>65535 顶点时 u32，看 .dtype），多 primitive 已按顶点基址重编号拼接 |
 | `groups` | `list[dict]` | 每个 primitive 一条：`material`（材质号）、`index_start`、`index_count`、`vertex_start`、`vertex_count` |
 | `prims` | `int` | 拼接了几个 primitive |
 | `vertices` | `int` | 顶点数（= len(positions)//3） |
 | `materials` | `int` | 材质数（= `len(materials())`，省一次调用） |
 | `bones` | `list[dict]` | 骨架，详见下条；无骨架时空表 |
-| `joints` | `list[float]` | 每顶点 4 个**骨骼号**（平铺，指向 `bones`，缺省补 0） |
-| `weights` | `list[float]` | 每顶点 4 个权重（已归一，缺省补 0） |
+| `joints` | `Array` | 每顶点 4 个**骨骼号**（平铺，指向 `bones`，缺省补 0） |
+| `weights` | `Array` | 每顶点 4 个权重（已归一，缺省补 0） |
 | `bounds` | `dict` | 包围盒+包围球：`min`/`max`/`center`（各 3 个 float）、`radius`（到 `center` 的最大距离） |
 | `vertex_bytes` | `list[bytes]` | **给 `layout` 时才有**：每分组一条交错顶点缓冲（见下） |
 | `index_bytes` | `list[bytes]` | **给 `layout` 时才有**：每分组一条 u16 索引，基址已减（见下） |
@@ -101,12 +101,15 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 `radius = max|v − center|`，和调用方自己扫一遍顶点算出来的完全一致，
 只是这一遍已经在解析器里跑完了（`mesh()` 本来就遍历了全部顶点）。
 
-`arrays=False` 省掉上表里那 7 条扁平数组（`positions`/`normals`/`uvs`/
-`colors`/`indices`/`joints`/`weights`），只留 `bones`/`groups`/`bounds`/
-`prims`/`vertices`/`materials`。要**改**顶点数据才需要默认的
-`arrays=True`；纯渲染的调用方连列表都不该让它造——那几万个 `PyFloat`
-塞进 `PyList` 是这里最贵的一步（cesium_man 3273 顶点：7.9 ms → 0.87 ms，
-连带 `layout` 出字节一共 1.2 ms）。
+七条属性都是 `pygame.render.Array` 句柄：数据在 Rust 里，py 侧只是一个
+指针 + 长度 + dtype，**不再逐元素造 `PyFloat`**（cesium_man 3273 顶点：
+22.97 ms → 2.21 ms）。要逐元素改/读才 `arr.tolist()`，那一步才付解释器堆
+的代价；只读几个值用 `arr.at(i)` / `arr.slice(start, count)`。
+
+这七条是**分属性平铺**的。喂 GPU 别在 Python 里拼交错数组，用下表里
+`layout` 给出的 `vertex_bytes` / `index_bytes`（Rust 里已经按属性顺序重排
+好、索引基址已减），`ac.mesh(layout, vertices_bytes=..., index_bytes=...)`
+直接吃。
 
 `bones` 每项：
 
@@ -148,7 +151,7 @@ LAYOUT = ["float32x3", "float32x3", "float32x2", "float32x3",
           "float32x4", "float32x4"]                  # wgpu 顶点格式
 ATTRS = ["position", "normal", "uv", "color", "joints", "weights"]
 
-me = m.mesh(arrays=False, layout=ATTRS)              # 一次展平，全拿到
+me = m.mesh(layout=ATTRS)              # 一次展平，全拿到
 mesh = ac.mesh(LAYOUT, vertices_bytes=me["vertex_bytes"][0],
                index_bytes=me["index_bytes"][0])
 ```
@@ -368,7 +371,7 @@ for g in me["groups"]:                      # 一个 primitive 一组的绘制
 ```python
 m = pygame_modelparse.load(path)
 # 一次展平：元数据 + 两组现成字节（顶点交错 / u16 索引）
-me = m.mesh(arrays=False, layout=["position", "normal", "uv", "color",
+me = m.mesh(layout=["position", "normal", "uv", "color",
                                   "joints", "weights"])
 skins = m.skins()
 

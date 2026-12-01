@@ -299,8 +299,9 @@ ValueError（index 建立须走 mesh() 的 indices/index_bytes 口）；超
 
 ##### <span class="c-func">write_buffer(buf, data)</span>
 
-数值列表（LE f32 bytes）或 Mat4 直写（自管相机正道：
-`ac.write_buffer(cam_buf, cam.mvp())`）。
+数值列表（LE f32 bytes）、`Array` 句柄或 Mat4 直写（自管相机正道：
+`ac.write_buffer(cam_buf, cam.mvp())`）。`Array` 直写不产生逐元素
+`PyFloat`，大块数据走它。
 
 ##### <span class="c-func">write_buffer_u32(buf, ints)</span>
 
@@ -315,6 +316,27 @@ border。**compare 语义 v2 再放**。
 
 GPU 纹理。`rgba` = RGBA8 字节列表（w×h×4，None = 零填充）；`kind`:
 `"sampled"` / `"rgba32f"`（空数据纹理——GPU 侧写入）。
+
+### <span class="c-class">Array —— 大数据句柄</span>
+
+`Array(values, dtype="f32")`。数据在 Rust（一块连续字节），py 侧只有一个
+偏移 + 元素数 + dtype；构造之后就没有逐元素 `PyFloat` 了。`values` 收
+`list[数]`（整数也认）或 `bytes`（走 bytes 时必须给 dtype）。
+
+| 成员 | 说明 |
+|---|---|
+| `dtype` | `"f32"` / `"u16"` / `"u32"` |
+| `len()` | 元素个数（不用 `len()` 魔法方法——仓库槽位约定） |
+| `at(i)` | 取一个元素，越界抛 IndexError |
+| `slice(start, count)` | **视图**，共享同一块存储，零拷贝 |
+| `tolist()` | 转 Python list——这一步才付逐元素代价 |
+| `bytes()` | 转字节串（LE） |
+| `chunks(n)` | 按 n 个元素切成 `list[bytes]` |
+| `to_u16()` / `to_u32()` | 换索引宽度；**越界报错**（不回绕） |
+
+`ac.mesh` / `ac.update_mesh` / `ac.write_buffer` 都收 `Array`：索引看
+dtype 定 `index_format`（u16/u32），显式 `index_format=` 时以显式为准。
+`indices=` 也照旧收 `list[int]`——小数据字面量没必要先包一层。
 
 ### <span class="c-class">Mesh —— 网格句柄</span>
 
