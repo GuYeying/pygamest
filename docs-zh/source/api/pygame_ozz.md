@@ -233,5 +233,7 @@ while True:
 
 数据口 `joint_positions_xy()`（Array）/ `joint_bounds_xy()`（包围盒）/
 `joint_parents()`（拓扑）支持自投影与自绘；只要自动适配缩放就取包围盒，
-不用搬坐标。完整演示见 `pygame-rs-dev/examples/pure_examples/animation/ozz/ozz.py`。
+不用搬坐标。完整演示：自动适配 + 骨骼线/骨盒切换见
+`pygame-rs-dev/examples/pure_examples/animation/ozz/ozz.py`，最小绘制链见
+`pygame-rs-dev/examples/test_examples/ozz_render_demo.py`。
 
