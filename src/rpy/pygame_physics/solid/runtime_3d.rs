@@ -151,6 +151,50 @@ fn clamp_ik_disp_to_limits(
     hit
 }
 
+/// 链根锚点 + 可达半径（伸直时的最大伸距）。语义见 2D 同名函数：
+/// `local_frame1` 与上一节 `local_frame2` 同在上一节刚体坐标系，差值即
+/// 杆长；关节锚点世界位置 = 子体位姿 × `local_frame2`。
+fn chain_root_and_reach_3d(
+    mb: &rapier_starfish_debug::dim3::prelude::Multibody,
+    branch: &[usize],
+    offset: SfVector3,
+) -> (SfVector3, f32) {
+    let mut root = SfVector3::ZERO;
+    let mut reach = 0.0f32;
+    let mut prev_f2: Option<SfVector3> = None;
+    for (i, id) in branch.iter().enumerate() {
+        let Some(link) = mb.link(*id) else { continue };
+        let f1 = link.joint.data.local_frame1.translation;
+        let f2 = link.joint.data.local_frame2.translation;
+        if i == 0 {
+            root = link.local_to_world() * f2;
+        } else if let Some(p) = prev_f2 {
+            reach += (f1 - p).length();
+        }
+        prev_f2 = Some(f2);
+    }
+    if let Some(p) = prev_f2 {
+        reach += (offset - p).length();
+    }
+    (root, reach)
+}
+
+/// 把 IK 目标拉进以链根为心、`半径 × 0.98` 的可达球内（方向不变）。
+fn clamp_target_to_reach_3d(target: SfVector3, root: SfVector3, reach: f32) -> SfVector3 {
+    const MARGIN: f32 = 0.98;
+    if reach <= 0.0 {
+        return target;
+    }
+    let d = target - root;
+    let len = d.length();
+    let max = reach * MARGIN;
+    if len <= max || len <= f32::EPSILON {
+        target
+    } else {
+        root + d * (max / len)
+    }
+}
+
 /// 轴名 → JointAxis（关节运行时改限位/马达用；3D 三平移 + 三转角）
 fn joint_axis_3d(
     name: &str,
@@ -3613,7 +3657,7 @@ impl PyPhysicsWorld3D {
         let Some(mb) = world.multibody_joints.get_multibody_mut(link_id.multibody) else {
             return Err(vm.new_value_error("多体链索引失效"));
         };
-        let target_world = SfVector3::new(args.target.0, args.target.1, args.target.2);
+        let mut target_world = SfVector3::new(args.target.0, args.target.1, args.target.2);
         let offset = args
             .offset
             .map_or(SfVector3::new(0.0, 0.0, 0.0), |o| {
@@ -3637,6 +3681,11 @@ impl PyPhysicsWorld3D {
         // 的朝向修正（否则末端点会偏移 ≈ |offset|·Δ角）
         let twice = offset.length_squared() > 0.0;
         let branch = mb.kinematic_branch(link_id.id);
+        // 输入侧距离约束（同 2D）：目标超出臂展时先拉回可达球
+        {
+            let (root, reach) = chain_root_and_reach_3d(mb, &branch, offset);
+            target_world = clamp_target_to_reach_3d(target_world, root, reach);
+        }
         // 起始先把历史越限量拉回限位（修复前跑出来的姿态可能已在限位外，
         // 不先归位则第一步就与限位约束对拽）
         {

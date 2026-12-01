@@ -158,6 +158,56 @@ fn clamp_ik_disp_to_limits(
     hit
 }
 
+/// 链根锚点 + 可达半径（伸直时的最大伸距）。
+///
+/// 半径按"各节关节锚点间距 + 末端 offset"累加：关节锚点用子体位姿乘
+/// `local_frame2` 得到世界位置；`local_frame1` 与上一节 `local_frame2`
+/// 都表达在同一个刚体（上一节）坐标系里，差值就是该节的杆长。
+///
+/// 用途：IK 目标超出此半径时按方向等比拉回。rapier 的 DLS 对"够不到
+/// 的目标"没有任何保护，只会一路把关节角推到限位——距离约束在**输入
+/// 侧**就把目标改成够得到的点，比事后夹限位更早生效。
+fn chain_root_and_reach(
+    mb: &rapier_starfish_debug::dim2::prelude::Multibody,
+    branch: &[usize],
+    offset: Vector,
+) -> (Vector, f32) {
+    let mut root = Vector::ZERO;
+    let mut reach = 0.0f32;
+    let mut prev_f2: Option<Vector> = None;
+    for (i, id) in branch.iter().enumerate() {
+        let Some(link) = mb.link(*id) else { continue };
+        let f1 = link.joint.data.local_frame1.translation;
+        let f2 = link.joint.data.local_frame2.translation;
+        if i == 0 {
+            root = link.local_to_world() * f2;
+        } else if let Some(p) = prev_f2 {
+            reach += (f1 - p).length();
+        }
+        prev_f2 = Some(f2);
+    }
+    if let Some(p) = prev_f2 {
+        reach += (offset - p).length();
+    }
+    (root, reach)
+}
+
+/// 把 IK 目标拉进以链根为心、`半径 × 0.98` 的可达球内（方向不变）。
+fn clamp_target_to_reach(target: Vector, root: Vector, reach: f32) -> Vector {
+    const MARGIN: f32 = 0.98;
+    if reach <= 0.0 {
+        return target;
+    }
+    let d = target - root;
+    let len = d.length();
+    let max = reach * MARGIN;
+    if len <= max || len <= f32::EPSILON {
+        target
+    } else {
+        root + d * (max / len)
+    }
+}
+
 /// 轴名 → JointAxis（关节运行时改限位/马达用；2D 只有 x/y 平移 + x 转角）
 fn joint_axis_2d(
     name: &str,
@@ -2430,7 +2480,7 @@ impl PyPhysicsWorld {
             return Err(vm.new_value_error("多体链索引失效"));
         };
         // 目标朝向：未给则保持该节当前朝向（纯位置追踪）
-        let target_world = Vector::new(args.target.0 as f32, args.target.1 as f32);
+        let mut target_world = Vector::new(args.target.0 as f32, args.target.1 as f32);
         let offset = args.offset.map_or(Vector::new(0.0, 0.0), |o| Vector::new(o.0 as f32, o.1 as f32));
         let fixed_angle = args.angle.map(|a| a.into_float() as f32);
         let options = SfInverseKinematicsOption {
@@ -2448,6 +2498,12 @@ impl PyPhysicsWorld {
         // 带 offset 时解两遍：第一遍按当前朝向反推刚体原点，第二遍用解出
         // 的朝向修正（否则指尖会偏移 ≈ |offset|·Δ角）
         let branch = mb.kinematic_branch(link_id.id);
+        // 输入侧距离约束：目标超出臂展时按方向拉回可达球（`solve_ik` 的
+        // 目标越远，DLS 越只能把关节一路推到限位——那是"瞎转"的起点）
+        {
+            let (root, reach) = chain_root_and_reach(mb, &branch, offset);
+            target_world = clamp_target_to_reach(target_world, root, reach);
+        }
         // 起始先把历史越限量拉回限位（修复前跑出来的姿态可能已在限位外，
         // 不先归位则第一步就与限位约束对拽）
         {
