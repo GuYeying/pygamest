@@ -712,8 +712,10 @@ pub(crate) mod render {
 
     /// f32 列表 → LE bytes（顶点/uniform 打包共用）
     fn floats_to_bytes(obj: &PyObjectRef, vm: &VirtualMachine) -> PyResult<Vec<u8>> {
+        // int 也收：顶点字面量惯用整数（与 mesh(vertices=) 同一口径）
         let vals: Vec<f64> = vm.extract_elements_with(obj, |o| {
             f64::try_from_object(vm, o.to_owned())
+                .or_else(|_| i64::try_from_object(vm, o.to_owned()).map(|v| v as f64))
         })?;
         Ok(vals
             .iter()
@@ -892,7 +894,21 @@ pub(crate) mod render {
                 return Err(vm.new_value_error("layout 不可为空"));
             }
             // 顶点字节
-            let bytes: Vec<u8> = if let Some(b) = &args.vertices_bytes {
+            let bytes: Vec<u8> = if let Some(a) = args
+                .vertices_bytes
+                .as_ref()
+                .or(args.vertices.as_ref())
+                .and_then(|o| o.downcast_ref::<PyArray>())
+            {
+                // Array 句柄：直接取视图，不逐元素进 py 堆
+                if !matches!(a.dtype, ArrayDtype::F32) {
+                    return Err(vm.new_value_error(format!(
+                        "vertices 要 f32 的 Array（得 {}）；索引走 indices=",
+                        a.dtype.name()
+                    )));
+                }
+                a.view().to_vec()
+            } else if let Some(b) = &args.vertices_bytes {
                 b.try_bytes_like(vm, |b| b.to_vec())?
             } else if let Some(floats) = &args.vertices {
                 let n: Vec<f64> = vm.extract_elements_with(floats, |o| {
@@ -928,7 +944,35 @@ pub(crate) mod render {
                     .mesh_builder(formats, bytes)
                     .with_vertex_usages(wgpu::BufferUsages::COPY_DST)
             };
-            if let Some(ibytes) = &args.index_bytes {
+            if let Some(a) = args
+                .index_bytes
+                .as_ref()
+                .or(args.indices.as_ref())
+                .and_then(|o| o.downcast_ref::<PyArray>())
+            {
+                // Array 索引：dtype 定 index_format（显式 index_format 优先）
+                let fmt = match args.index_format.as_deref() {
+                    Some("u16") => wgpu::IndexFormat::Uint16,
+                    Some("u32") => wgpu::IndexFormat::Uint32,
+                    Some(o) => {
+                        return Err(vm.new_value_error(format!(
+                            "index_format 须 u16/u32，得 {o:?}"
+                        )));
+                    }
+                    None => match a.dtype {
+                        ArrayDtype::U16 => wgpu::IndexFormat::Uint16,
+                        ArrayDtype::U32 => wgpu::IndexFormat::Uint32,
+                        ArrayDtype::F32 => {
+                            return Err(vm.new_value_error(
+                                "索引 Array 须 u16/u32（f32 是顶点流）；用 to_u16()/to_u32()",
+                            ));
+                        }
+                    },
+                };
+                b = b
+                    .with_index_bytes(a.view().to_vec(), fmt)
+                    .with_index_usages(wgpu::BufferUsages::COPY_DST);
+            } else if let Some(ibytes) = &args.index_bytes {
                 // 原始字节索引（高级口——LE 直喂 + 显式格式；越界调用方
                 // 自担。>65535 顶点 / struct.pack 通路）
                 let raw = ibytes.try_bytes_like(vm, |b| b.to_vec())?;
@@ -1224,9 +1268,30 @@ pub(crate) mod render {
             args: UpdateMeshArgs,
             vm: &VirtualMachine,
         ) -> PyResult<()> {
-            let bytes = floats_to_bytes(&args.vertices, vm)?;
+            let bytes = if let Some(a) = args.vertices.downcast_ref::<PyArray>() {
+                if !matches!(a.dtype, ArrayDtype::F32) {
+                    return Err(vm.new_value_error(format!(
+                        "vertices 要 f32 的 Array（得 {}）",
+                        a.dtype.name()
+                    )));
+                }
+                a.view().to_vec()
+            } else {
+                floats_to_bytes(&args.vertices, vm)?
+            };
             self.access.write_vertex_buffer(&args.mesh.inner, &bytes);
-            if let Some(idx) = args.indices {
+            let idx_bytes: Option<Vec<u8>> = if let Some(a) = args
+                .indices
+                .as_ref()
+                .and_then(|o| o.downcast_ref::<PyArray>())
+            {
+                if matches!(a.dtype, ArrayDtype::F32) {
+                    return Err(vm.new_value_error(
+                        "索引 Array 须 u16/u32（f32 是顶点流）",
+                    ));
+                }
+                Some(a.view().to_vec())
+            } else if let Some(idx) = args.indices {
                 let idx: Vec<i64> =
                     vm.extract_elements_with(&idx, |o| {
                         i64::try_from_object(vm, o.to_owned())
@@ -1237,8 +1302,29 @@ pub(crate) mod render {
                         vm.new_value_error(format!("索引越界（0..=65535）：{i}"))
                     })?);
                 }
-                let bytes: Vec<u8> =
-                    u16s.iter().flat_map(|v| v.to_le_bytes()).collect();
+                Some(u16s.iter().flat_map(|v| v.to_le_bytes()).collect())
+            } else {
+                None
+            };
+            if let Some(mut bytes) = idx_bytes {
+                // wgpu write_buffer 要求拷贝长度 4 字节对齐——u16 奇数个索引
+                // 尾数补齐（缓冲建时已按 4 对齐，容量够）
+                if bytes.len() % 4 != 0 {
+                    let cap = args
+                        .mesh
+                        .inner
+                        .index_buffer()
+                        .map(|b| b.size() as usize)
+                        .unwrap_or(0);
+                    let pad = 4 - bytes.len() % 4;
+                    if bytes.len() + pad > cap {
+                        return Err(vm.new_value_error(format!(
+                            "索引 {len}B 非 4 字节对齐且缓冲仅 {cap}B——请重建 mesh",
+                            len = bytes.len()
+                        )));
+                    }
+                    bytes.resize(bytes.len() + pad, 0);
+                }
                 self.access
                     .write_index_buffer(&args.mesh.inner, &bytes)
                     .map_err(|e| {
@@ -1676,8 +1762,12 @@ pub(crate) mod render {
             let mut out: Vec<u8> = Vec::new();
             match dt {
                 ArrayDtype::F32 => {
-                    let v: Vec<f64> = vm
-                        .extract_elements_with(&args.values, |o| f64::try_from_object(vm, o.to_owned()))?;
+                    // int 也收：顶点字面量惯用整数（与 vertices= 老口一致）
+                    let v: Vec<f64> = vm.extract_elements_with(&args.values, |o| {
+                        f64::try_from_object(vm, o.to_owned()).or_else(|_| {
+                            i64::try_from_object(vm, o.to_owned()).map(|v| v as f64)
+                        })
+                    })?;
                     out.reserve(v.len() * 4);
                     for x in v {
                         out.extend_from_slice(&(x as f32).to_le_bytes());
