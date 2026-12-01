@@ -362,7 +362,8 @@ for g in me["groups"]:                      # 一个 primitive 一组的绘制
 按键 1-3 换模型、R 自转、T 贴图开关、ESC 退出；也可以
 `python render.py 1 0.78 still` 直接固定模型号 / 起始角 / 关自转，方便截图回归。
 
-**`anim.py` —— 骨骼动画（modelparse + ozz + GPU 蒙皮）**。三段链路：
+**`anim.py` —— 骨骼动画（modelparse + ozz + GPU 蒙皮）**。这是"日常写法"
+的版本：两个函数（`open_model()` + `main()`），没有一行自检。三段链路：
 
 ```python
 m = pygame_modelparse.load(path)
@@ -402,14 +403,16 @@ let m = bones[j] * ibm[j];                    // 骨世界 × 逆绑定
 skinned = skinned + (m * vec4<f32>(v.pos, 1.0)).xyz * w;
 ```
 
-界面上的信息：骨数 / 三角数 / 贴图数 / 动画帧数 / 时长 / 进度 / 暂停状态。
-控制台打三行自检——`ozz 采样出的骨世界位置 vs 用 bake 的局部 TRS 手乘一遍`
-（差值只来自 16 位量化，实测 1.5e-4 / 1.1e-3）、`绑定姿态自检 骨世界×逆绑定
-与单位阵最大偏差`（`bones[j]["world"]` × `inverse_bind_all[j]`，应为 0）、
-`逆绑定有几根来自 skin`（其余由引擎按 rest 补齐）。
+界面只有一行：模型名 / 骨数 / 进度 / 暂停。按键：空格暂停、R 重播、
+ESC 退出；`python anim.py 0.35 still` 是起始进度 / 定格，方便截图。
 
-按键 1-2 换模型、空格暂停、R 重播、ESC 退出；
-`python anim.py 0 0.35 still` 是固定模型号 / 起始进度 / 定格，方便截图回归。
+**`test/anim_selftest.py` —— 同一案例的自检版**。画面一样，但带仪表盘：
+两份资产（cesium_man / rigged_simple，按键 1-2 换）、四行 HUD，控制台打三行
+自检——`ozz 采样出的骨世界位置 vs 用 bake 的局部 TRS 手乘一遍`（差值只来自
+16 位量化，实测 1.5e-4 / 1.1e-3）、`绑定姿态自检 骨世界×逆绑定 与单位阵最大
+偏差`（`bones[j]["world"]` × `inverse_bind_all[j]`，应为 0）、`逆绑定有几根
+来自 skin`。截图回归用它：`python test/anim_selftest.py 0 0.5 still`
+（模型号 / 进度 / 定格）。
 
 **`check_interp.py` —— 插值自检**。关键帧上逐位吻合，不代表关键帧之间也
 对；ozz 的采样是 `nlerp` + timepoints 查找，错一处整段就飘。这个脚本把
