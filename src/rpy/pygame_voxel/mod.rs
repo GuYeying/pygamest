@@ -33,6 +33,7 @@ pub(crate) use self::pygame_voxel::module_def;
 
 #[pymodule(name = "pygame_voxel")]
 pub mod pygame_voxel {
+    use crate::rpy::pygame::render::render::PyArray;
     use glam_v29::{IVec3, Vec3};
     use rustpython_derive::{pyclass, FromArgs};
     use rustpython_vm::{
@@ -146,98 +147,16 @@ pub mod pygame_voxel {
                 .filter(|v| *v != 0))
         }
 
-        /// 渲染数组出口 (vertices, normals, indices)——三个 float/int
-        /// 列表，全局坐标（含 chunk 世界 offset）；空 chunk 跳过，LOD
-        /// 恒 0。布局 ["float32x3", "float32x3"] + 索引面接 pygame.render。
+        /// generate_mesh() -> (vertices, indices)：渲染数据出口。vertices 是
+        /// pos3+nrm3 **交错平铺**的 f32 Array，indices 是 u32 Array——全局
+        /// 坐标（含 chunk 世界 offset），空 chunk 跳过，LOD 恒 0。配
+        /// `ac.mesh(["float32x3", "float32x3"], vertices=vs, indices=is)`。
+        /// 要 u16 索引缓冲就 `is.to_u16()`（越界报错，不回绕）。
         #[pymethod]
-        fn generate_mesh(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
-            let model = self.model.borrow();
-            let guard = Self::interner_read(&self.interner);
-            let mut vertices: Vec<Vec3> = Vec::new();
-            let mut normals: Vec<Vec3> = Vec::new();
-            let mut indices: Vec<u32> = Vec::new();
-            for chunk in model.chunks.values() {
-                if chunk.is_empty() {
-                    continue;
-                }
-                chunk.generate_mesh_arrays(
-                    &guard,
-                    &mut vertices,
-                    &mut normals,
-                    &mut indices,
-                    chunk.get_world_position(),
-                    Lod::new(0),
-                );
-            }
-            // Vec3 → 平面化 f32（mesh_builder 收 [f32] 流）——py 面手工
-            // 转 list（ToPyObject 无泛型 Vec impl）
-            let lv: Vec<PyObjectRef> = vertices
-                .iter()
-                .flat_map(|v| [v.x, v.y, v.z])
-                .map(|f| vm.ctx.new_float(f as f64).into())
-                .collect();
-            let ln: Vec<PyObjectRef> = normals
-                .iter()
-                .flat_map(|v| [v.x, v.y, v.z])
-                .map(|f| vm.ctx.new_float(f as f64).into())
-                .collect();
-            let li: Vec<PyObjectRef> = indices
-                .iter()
-                .map(|&i| vm.ctx.new_int(i as i64).into())
-                .collect();
-            let t: Vec<PyObjectRef> = vec![
-                vm.ctx.new_list(lv).into(),
-                vm.ctx.new_list(ln).into(),
-                vm.ctx.new_list(li).into(),
-            ];
-            Ok(vm.ctx.new_tuple(t).into())
-        }
-
-        /// generate_mesh_flat() -> (flat_vn, indices)：**唯一顶点
-        /// pos3+nrm3 交错平铺 + u16 索引面**——配 ac.mesh(layout, verts,
-        /// indices) / ac.update_mesh 原地更新（draw 按索引计数 = 可变
-        /// 长度）。py 侧零循环（曾 py 展开 10200 次 ≈ 编辑 remesh 卡帧
-        /// 主源之一，2026-11-20 分段计时 remesh=140ms 实锤）
-        #[pymethod]
-        fn generate_mesh_flat(&self, vm: &VirtualMachine) -> PyResult<(PyObjectRef, PyObjectRef)> {
-            let model = self.model.borrow();
-            let guard = Self::interner_read(&self.interner);
-            let mut vertices: Vec<Vec3> = Vec::new();
-            let mut normals: Vec<Vec3> = Vec::new();
-            let mut indices: Vec<u32> = Vec::new();
-            for chunk in model.chunks.values() {
-                if chunk.is_empty() {
-                    continue;
-                }
-                chunk.generate_mesh_arrays(
-                    &guard,
-                    &mut vertices,
-                    &mut normals,
-                    &mut indices,
-                    chunk.get_world_position(),
-                    Lod::new(0),
-                );
-            }
-            let flat: Vec<PyObjectRef> = vertices
-                .iter()
-                .zip(normals.iter())
-                .flat_map(|(v, n)| [v.x, v.y, v.z, n.x, n.y, n.z])
-                .map(|f| vm.ctx.new_float(f as f64).into())
-                .collect();
-            let li: Vec<PyObjectRef> = indices
-                .iter()
-                .map(|&i| vm.ctx.new_int(i as i64).into())
-                .collect();
-            Ok((vm.ctx.new_list(flat).into(), vm.ctx.new_list(li).into()))
-        }
-
-        /// generate_mesh_bytes() -> (vertex_bytes, index_bytes)：**f32 LE
-        /// / u16 LE 原始字节出口**——RP 零逐元素转换（配 mesh_builder
-        /// vertices_bytes/index_bytes 与 update_mesh_vertex_bytes/
-        /// index_bytes 原地更新；动态 mesh 编辑零转换通路，2026-11-20
-        /// ——list 口的 20400 次 new_float ≈ remesh 卡帧残余）
-        #[pymethod]
-        fn generate_mesh_bytes(&self, vm: &VirtualMachine) -> PyResult<(PyObjectRef, PyObjectRef)> {
+        fn generate_mesh(
+            &self,
+            vm: &VirtualMachine,
+        ) -> PyResult<(PyObjectRef, PyObjectRef)> {
             let model = self.model.borrow();
             let guard = Self::interner_read(&self.interner);
             let mut vertices: Vec<Vec3> = Vec::new();
@@ -260,14 +179,10 @@ pub mod pygame_voxel {
             for (v, n) in vertices.iter().zip(normals.iter()) {
                 f32s.extend_from_slice(&[v.x, v.y, v.z, n.x, n.y, n.z]);
             }
-            let vbytes =
-                unsafe { std::slice::from_raw_parts(f32s.as_ptr() as *const u8, f32s.len() * 4) }
-                    .to_vec();
-            let ibytes: Vec<u8> = indices
-                .iter()
-                .flat_map(|&i| (i as u16).to_le_bytes())
-                .collect();
-            Ok((vm.ctx.new_bytes(vbytes).into(), vm.ctx.new_bytes(ibytes).into()))
+            Ok((
+                PyArray::from_f32(vm, &f32s),
+                PyArray::from_u32(vm, &indices),
+            ))
         }
 
         /// 全清 chunk 表（interner 项引用计数不回退——上游无 interner

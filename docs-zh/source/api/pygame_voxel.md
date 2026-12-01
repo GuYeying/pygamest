@@ -57,12 +57,20 @@ VoxModel 薄壳（稀疏分块体素树 + interner 去重）。
 
 查询体素值（空/air 均回 None）。
 
-#### <span class="c-func">generate_mesh() -> (vertices, normals, indices)</span>
+#### <span class="c-func">generate_mesh() -> (vertices, indices)</span>
 
-渲染数组出口——三个列表（f32/f32/u32 语义），全局坐标（含 chunk
-世界 offset）；空 chunk 跳过，LOD 恒 0。接
-`pygame.render.access().mesh(["float32x3", "float32x3"], …)`：
-indices 顺序展开成 (pos3+normal3)×N 顶点流或走索引面自定。
+渲染数据出口——`vertices` 是 **pos3+normal3 交错平铺**的 f32 `Array`，
+`indices` 是 u32 `Array`；全局坐标（含 chunk 世界 offset），空 chunk 跳过，
+LOD 恒 0。直接喂：
+
+```python
+vs, is_ = vw.generate_mesh()
+mesh = ac.mesh(["float32x3", "float32x3"], vertices=vs, indices=is_.to_u16())
+```
+
+要 u16 索引缓冲就 `is_.to_u16()`（越界报错，不回绕；不会像旧的
+`generate_mesh_bytes` 那样静默截断）；索引数少、懒得转也可以直接给 u32
+（`ac.mesh` 按 dtype 自己定 `index_format`，只是缓冲大一倍）。
 
 #### <span class="c-func">voxel_size() -> float</span>
 

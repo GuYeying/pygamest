@@ -1698,6 +1698,24 @@ pub(crate) mod render {
             }
         }
 
+        /// f32 切片 → Array（别的模块直接造句柄，不经 py 元素）
+        pub(crate) fn from_f32(vm: &VirtualMachine, v: &[f32]) -> PyObjectRef {
+            let mut bytes: Vec<u8> = Vec::with_capacity(v.len() * 4);
+            for x in v {
+                bytes.extend_from_slice(&x.to_le_bytes());
+            }
+            Self::from_bytes(bytes, ArrayDtype::F32).into_ref(&vm.ctx).into()
+        }
+
+        /// u32 切片 → Array
+        pub(crate) fn from_u32(vm: &VirtualMachine, v: &[u32]) -> PyObjectRef {
+            let mut bytes: Vec<u8> = Vec::with_capacity(v.len() * 4);
+            for x in v {
+                bytes.extend_from_slice(&x.to_le_bytes());
+            }
+            Self::from_bytes(bytes, ArrayDtype::U32).into_ref(&vm.ctx).into()
+        }
+
         fn norm(&self, i: i64, vm: &VirtualMachine) -> PyResult<usize> {
             let n = self.count as i64;
             let j = if i < 0 { n + i } else { i };
