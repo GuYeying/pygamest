@@ -39,6 +39,24 @@ pub mod pygame_modelparse {
         pub(crate) fps: Option<PyObjectRef>,
     }
 
+    /// vertex_bytes 收参（layout = 属性名列表）
+    #[derive(FromArgs)]
+    pub(crate) struct LayoutArgs {
+        #[pyarg(any, optional)]
+        pub(crate) layout: Option<PyObjectRef>,
+    }
+
+    /// vertex_bytes 的顶点属性语义
+    #[derive(Clone, Copy)]
+    enum Attr {
+        Pos,
+        Nrm,
+        Uv,
+        Col,
+        Jnt,
+        Wgt,
+    }
+
     /// 已解析模型（Document 薄壳——JSON + buffer 字节已经全在内存）。
     #[derive(PyPayload)]
     #[pyattr]
@@ -256,6 +274,45 @@ pub mod pygame_modelparse {
                     vm.new_runtime_error(format!("字典写入 {k} 失败: {e:?}"))
                 })
             };
+            // 包围盒 + 包围球：归一化/摆放本来就要，别让调用方再拿 Python 扫一遍
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for p in positions.chunks_exact(3) {
+                for k in 0..3 {
+                    if p[k] < lo[k] {
+                        lo[k] = p[k];
+                    }
+                    if p[k] > hi[k] {
+                        hi[k] = p[k];
+                    }
+                }
+            }
+            if positions.is_empty() {
+                lo = [0.0; 3];
+                hi = [0.0; 3];
+            }
+            let ctr = [
+                (lo[0] + hi[0]) * 0.5,
+                (lo[1] + hi[1]) * 0.5,
+                (lo[2] + hi[2]) * 0.5,
+            ];
+            let mut r2 = 0.0f32;
+            for p in positions.chunks_exact(3) {
+                let d = [p[0] - ctr[0], p[1] - ctr[1], p[2] - ctr[2]];
+                let s = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                if s > r2 {
+                    r2 = s;
+                }
+            }
+            let bounds = vm.ctx.new_dict();
+            for (k, v) in [("min", lo), ("max", hi), ("center", ctr)] {
+                bounds
+                    .set_item(k, floats(vm, v.iter()), vm)
+                    .map_err(|e| vm.new_runtime_error(format!("bounds.{k} 写入失败: {e:?}")))?;
+            }
+            bounds
+                .set_item("radius", vm.ctx.new_float(r2.sqrt() as f64).into(), vm)
+                .map_err(|e| vm.new_runtime_error(format!("bounds.radius 写入失败: {e:?}")))?;
+            set("bounds", bounds.into())?;
             set("positions", floats(vm, positions.iter()))?;
             set("normals", floats(vm, normals.iter()))?;
             set("uvs", floats(vm, uvs.iter()))?;
@@ -279,6 +336,103 @@ pub mod pygame_modelparse {
             set("weights", floats(vm, weights.iter()))?;
             set("bones", bone_list(&m, vm)?)?;
             Ok(d.into())
+        }
+
+        /// vertex_bytes(layout) -> list[bytes]：把每个分组（group）的顶点按
+        /// `layout` 交错成一条小端 f32 缓冲，直接喂
+        /// `ac.mesh(layout, vertices_bytes=...)`——省掉 Python 侧那条
+        /// 「每顶点 6 段切片」的装配循环。
+        ///
+        /// `layout` 是属性名列表，顺序即字节顺序：`position`(3) /
+        /// `normal`(3) / `uv`(2) / `color`(3) / `joints`(4) / `weights`(4)，
+        /// 缺省的属性按 mesh() 的规则补（法线/uv/关节补 0，颜色补 1）。
+        /// 返回列表与 `mesh()["groups"]` 一一对应，已经按顶点区间裁好。
+        #[pymethod]
+        fn vertex_bytes(&self, args: LayoutArgs, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let mesh = self
+                .doc
+                .flatten(Pose::Rest)
+                .map_err(|e| vm.new_value_error(format!("展平失败: {e:?}")))?
+                .ok_or_else(|| vm.new_value_error("该模型不绘制任何三角面（空场景？）"))?;
+            let names: Vec<String> = match &args.layout {
+                Some(o) => vm.extract_elements_with(o, |x| x.str(vm).map(|s| s.to_string()))?,
+                None => Vec::new(),
+            };
+            if names.is_empty() {
+                return Err(vm.new_value_error("layout 不可为空"));
+            }
+            let mut attrs: Vec<Attr> = Vec::with_capacity(names.len());
+            let mut stride = 0usize;
+            for name in &names {
+                let (a, sz) = match name.as_str() {
+                    "position" => (Attr::Pos, 12usize),
+                    "normal" => (Attr::Nrm, 12),
+                    "uv" => (Attr::Uv, 8),
+                    "color" => (Attr::Col, 12),
+                    "joints" => (Attr::Jnt, 16),
+                    "weights" => (Attr::Wgt, 16),
+                    other => {
+                        return Err(vm.new_value_error(format!(
+                            "未知顶点属性 '{other}'（position/normal/uv/color/joints/weights）"
+                        )))
+                    }
+                };
+                stride += sz;
+                attrs.push(a);
+            }
+            let mut out: Vec<PyObjectRef> = Vec::with_capacity(mesh.prims.len());
+            for p in &mesh.prims {
+                let n = p.positions.len();
+                let wts = if p.skin_joints.len() == n {
+                    p.renormalized_skin_weights()
+                } else {
+                    Vec::new()
+                };
+                let mut buf: Vec<u8> = Vec::with_capacity(n * stride);
+                for i in 0..n {
+                    for a in &attrs {
+                        match a {
+                            Attr::Pos => {
+                                for k in 0..3 {
+                                    buf.extend_from_slice(&p.positions[i][k].to_le_bytes());
+                                }
+                            }
+                            Attr::Nrm => {
+                                let v = p.normals.get(i).copied().unwrap_or([0.0; 3]);
+                                for k in 0..3 {
+                                    buf.extend_from_slice(&v[k].to_le_bytes());
+                                }
+                            }
+                            Attr::Uv => {
+                                let v = p.uvs.get(i).copied().unwrap_or([0.0; 2]);
+                                for k in 0..2 {
+                                    buf.extend_from_slice(&v[k].to_le_bytes());
+                                }
+                            }
+                            Attr::Col => {
+                                let c = p.colors.get(i).copied().unwrap_or([1.0; 4]);
+                                for k in 0..3 {
+                                    buf.extend_from_slice(&c[k].to_le_bytes());
+                                }
+                            }
+                            Attr::Jnt => {
+                                let j = p.skin_joints.get(i).copied().unwrap_or([0; 4]);
+                                for k in 0..4 {
+                                    buf.extend_from_slice(&(j[k] as f32).to_le_bytes());
+                                }
+                            }
+                            Attr::Wgt => {
+                                let w = wts.get(i).copied().unwrap_or([0.0; 4]);
+                                for k in 0..4 {
+                                    buf.extend_from_slice(&w[k].to_le_bytes());
+                                }
+                            }
+                        }
+                    }
+                }
+                out.push(vm.ctx.new_bytes(buf).into());
+            }
+            Ok(vm.ctx.new_list(out).into())
         }
 
         /// skins() -> list[dict]：蒙皮表——joints（**骨骼号**，指向

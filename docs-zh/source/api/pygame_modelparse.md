@@ -92,6 +92,11 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 | `bones` | `list[dict]` | 骨架，详见下条；无骨架时空表 |
 | `joints` | `list[float]` | 每顶点 4 个**骨骼号**（平铺，指向 `bones`，缺省补 0） |
 | `weights` | `list[float]` | 每顶点 4 个权重（已归一，缺省补 0） |
+| `bounds` | `dict` | 包围盒+包围球：`min`/`max`/`center`（各 3 个 float）、`radius`（到 `center` 的最大距离） |
+
+`bounds` 是给「居中 + 缩放到镜头」用的：`center = (min+max)/2`，
+`radius = max|v − center|`，和调用方自己扫一遍顶点算出来的完全一致，
+只是这一遍已经在解析器里跑完了（`mesh()` 本来就遍历了全部顶点）。
 
 `bones` 每项：
 
@@ -119,6 +124,30 @@ morph、skin 全部烘平成一份三角面。想让它动起来，本模块另�
 
 空场景（没有任何可画三角面）抛 ValueError。索引上限照旧是 u16——
 超过 65535 顶点要自己分块（`VertexBuf.set_indices` 收 u16）。
+
+#### <span class="c-func">vertex_bytes(layout) -> list[bytes]</span>
+
+按顶点布局把每个分组**交错**成一条小端 f32 缓冲，直接喂
+`ac.mesh(layout, vertices_bytes=...)`：
+
+```python
+vbuf = m.vertex_bytes(["position", "normal", "uv", "color", "joints", "weights"])
+mesh = ac.mesh(["float32x3", "float32x3", "float32x2", "float32x3",
+                "float32x4", "float32x4"],
+               vertices_bytes=vbuf[0], indices=me["indices"])
+```
+
+`layout` 是属性名列表，**顺序即字节顺序**，可取 `position`(3f) /
+`normal`(3f) / `uv`(2f) / `color`(3f) / `joints`(4f) / `weights`(4f)；
+没写进 `layout` 的就不占位，缺省的属性按 `mesh()` 的规则补（法线/uv/关节
+补 0，颜色补 1）。返回列表与 `groups` **一一对应**（一个 primitive 一条，
+已按 `vertex_start/vertex_count` 裁好），所以 `vbuf[i]` 直接配
+`groups[i]` 用，索引只需减 `vertex_start`。
+
+它是给「要渲染」的调用方省事的：交错这一步本来只能在 Python 里逐顶点
+切片拼（cesium_man 3273 顶点要 32ms），现在一条调用就到手（2.6ms，其中
+大半还是 `vertex_bytes` 返回 bytes 的开销）。要**改**顶点数据的场景仍然
+走 `positions`/`normals` 这些列表。
 
 #### <span class="c-func">skins() -> list[dict]</span>
 
@@ -330,13 +359,18 @@ for i, t in enumerate(baked["times"]):
     ab.add_frame(t, baked["locals"][i * nb * 10:(i + 1) * nb * 10])
 player = pygame_ozz.player_from_bytes(sb.to_bytes(), ab.to_bytes())
 
-# ② 顶点：pos3 nrm3 uv2 col3 joints4 weights4
-verts += me["joints"][v * 4:v * 4 + 4] + me["weights"][v * 4:v * 4 + 4]
+# ② 顶点：pos3 nrm3 uv2 col3 joints4 weights4——一条调用交错好
+vbuf = m.vertex_bytes(["position", "normal", "uv", "color", "joints", "weights"])
+mesh = ac.mesh(LAYOUT, vertices_bytes=vbuf[0], indices=me["indices"])
 
-# ③ 每帧：ozz 采样 → 上传骨世界矩阵；逆向绑定矩阵只上传一次
+# ③ 每帧：ozz 采样 → 上传骨世界矩阵；逆绑定与居中参数只在建组时算一次
 player.sample(t / player.duration())
 ac.write_buffer(bones_buf, player.model_matrices())
 ```
+
+居中 + 缩放直接用 `me["bounds"]`：`center` 平移到原点、
+`1.6 / radius` 缩到球半径 1.6，都放进**模型矩阵**（蒙皮之后），顶点本身
+保持原始尺度。
 
 顶点着色器做线性混合蒙皮（四路骨矩阵按权重加权，权重和归一）：
 
