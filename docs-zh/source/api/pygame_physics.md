@@ -253,7 +253,7 @@ world.set_joint_motor(cannon, "lin_x", None, 0.0, 8000.0)  # 归位伺服
 
 移除多体关节（子树按 rapier 语义脱离父链）。
 
-##### <span class="c-func">solve_ik(body, target, angle=None, max_iters=10, damping=1.0, offset=None, damp_velocity=True)</span>
+##### <span class="c-func">solve_ik(body, target, angle=None, max_iters=20, damping=1.0, offset=None, damp_velocity=True)</span>
 
 **雅可比逆运动学**（multibody IK，rapier `inverse_kinematics`）：
 把 `body` 所在的那条链解成让 `body`（或其局部某点）落到 `target` 的
@@ -265,13 +265,22 @@ world.set_joint_motor(cannon, "lin_x", None, 0.0, 8000.0)  # 归位伺服
 - :param target: 目标位置（米，世界系）
 - :param angle: 目标朝向（弧度）。**缺省只解位置**（约束轴 = 纯平移）；
   给了就连朝向一起解——代价是"够不到的目标"会把链锁在当前朝向
-- :param max_iters: 迭代上限（缺省 10，够收敛到 1e-3 量级）
+- :param max_iters: 迭代上限（缺省 20；10 对移动目标明显滞后——一帧只
+  走一半路，实测平均误差差一个量级）
 - :param damping: 阻尼系数（缺省 1.0；调小更快但会过冲，调大到 3.0 明显迟钝）
 - :param offset: 该节**局部系**下要落到 target 的点（缺省刚体原点；
   机械臂给指尖 `(半节长, 0)`，否则球会压在节中心、尖端戳出去）
 - :param damp_velocity: 解完把该链的广义速度归零（缺省 True）。
   IK 只改位置不改速度，不归零则重力速度逐帧累积，整条臂会持续下垂
 - ⚠️ **完全伸直的初态是奇异位形**：首帧会跳到镜像解，初态请摆成微弯
+- **目标先收进"可达球"再解**：半径 = 各节杆长之和 + `offset` 长度，取
+  0.98 倍；超出时按方向等比拉回。rapier 的 DLS 对够不到的目标没有任何
+  保护，只会一路把关节推到限位——那是"远目标瞎转"的起点。够不到时指尖
+  停在球面上、误差正好等于距离差，不漂移也不抖
+- **关节限位由绑定层兜底**：rapier 的 DLS 不读 `limits`，解出的位移按
+  限位逐轴夹紧后才落地；顶到限位的关节在后续重解里冻结，让其余关节补
+- ⚠️ **限位角落仍可能落进局部极小**：首节顶死在限位上、其余节构不成解
+  时，DLS 会停在那儿（米级误差），这不是距离约束能覆盖的场景
 - ⚠️ **链上刚体开 `sensor=True`**：折叠时相邻节不该互相绊住
 
 ```python
@@ -903,12 +912,13 @@ world.create_joint(kind="revolute", body1=frame, body2=door, axis=(0, 0, 1),
 `num_joints()` / `num_multibody_joints()` /
 `remove_joint(h)` / `remove_multibody_joint(h)`。
 
-##### <span class="c-func">solve_ik(body, target, angle=None, max_iters=10, damping=1.0, offset=None, damp_velocity=True)</span>
+##### <span class="c-func">solve_ik(body, target, angle=None, max_iters=20, damping=1.0, offset=None, damp_velocity=True)</span>
 
 3D 版雅可比 IK：`target` 是 `(x, y, z)`，`angle` 是**欧拉角向量**
 `(rx, ry, rz)` 弧度（缺省只解位置——约束轴收缩到纯平移），`offset`
-是该节局部系下的末端点。其余语义（位移式、当场生效、
-`damp_velocity` 归零速度、伸直初态是奇异位形）与 2D 完全一致。
+是该节局部系下的末端点。其余语义（位移式、当场生效、可达球约束、
+限位兜底与局部极小、`damp_velocity` 归零速度、伸直初态是奇异位形）
+与 2D 完全一致。
 
 ### <span class="c-class">RigidBodyBuilder3D —— 刚体 builder</span>
 
