@@ -170,8 +170,10 @@ player.sample(t / player.duration())
 ##### <span class="c-func">model_matrices() -> render.Array</span>
 
 返回模型矩阵流（每关节 16 个 f32，列主序——上一次 `sample()` 的
-缓存）。f32 `Array`：21 骨就 336 个数一次拷贝，不产生 PyFloat；
-要按下标取骨矩阵就 `.tolist()` 一次（实测 21 骨 1.4 µs，原来走 list 18.7 µs）。
+缓存）。f32 `Array`：21 骨就 336 个数一次拷贝，不产生 PyFloat
+（实测 0.9 µs）；要按下标取骨矩阵就 `.tolist()` 一次——那一步 19.8 µs
+（336 个 PyFloat，与原来每次返回 list 同级），省的是**不需要 list 的
+那些调用**。
 
 ##### <span class="c-func">model_matrices_padded(max_bones) -> render.Array</span>
 
