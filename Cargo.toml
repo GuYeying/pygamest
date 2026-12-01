@@ -1,6 +1,6 @@
 [package]
 name = "pygamest"
-version = "0.3.102"
+version = "0.3.103"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "starfish 的 Python 绑定层：RustPython 内嵌壳 + pygame 绑定面（独立 crate，starfish 本体零 Python 资产）"
@@ -186,3 +186,4 @@ wasm-bindgen-futures = "0.4"
 # ——防御式 get 兜底跳坏 tile，待上游修复后整体撤除
 [patch.crates-io]
 vello_common = { path = "vendor/vello_common" }
+

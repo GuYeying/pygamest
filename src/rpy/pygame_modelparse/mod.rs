@@ -59,6 +59,50 @@ pub mod pygame_modelparse {
         vm.ctx.new_list(v).into()
     }
 
+    /// 列主 16 元素矩阵相乘：返回 a·b
+    fn mat4_mul(a: &[f32], b: &[f32]) -> [f32; 16] {
+        let mut c = [0.0f32; 16];
+        for col in 0..4 {
+            for row in 0..4 {
+                let mut s = 0.0f32;
+                for k in 0..4 {
+                    s += a[k * 4 + row] * b[col * 4 + k];
+                }
+                c[col * 4 + row] = s;
+            }
+        }
+        c
+    }
+
+    /// 列主 16 元素仿射矩阵求逆（上 3×3 走伴随矩阵，末行按 [0,0,0,1]）
+    fn mat4_inv_affine(m: &[f32]) -> [f32; 16] {
+        let a = [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]];
+        let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+            + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+        let id = if det.abs() < 1e-12 { 0.0 } else { 1.0 / det };
+        let mut r = [[0.0f32; 3]; 3];
+        r[0][0] = (a[1][1] * a[2][2] - a[1][2] * a[2][1]) * id;
+        r[0][1] = (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * id;
+        r[0][2] = (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * id;
+        r[1][0] = (a[1][2] * a[2][0] - a[1][0] * a[2][2]) * id;
+        r[1][1] = (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * id;
+        r[1][2] = (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * id;
+        r[2][0] = (a[1][0] * a[2][1] - a[1][1] * a[2][0]) * id;
+        r[2][1] = (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * id;
+        r[2][2] = (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * id;
+        let t = [m[12], m[13], m[14]];
+        let mut o = [0.0f32; 16];
+        for c in 0..3 {
+            for row in 0..3 {
+                o[c * 4 + row] = r[row][c];
+            }
+            o[12 + c] = -(r[c][0] * t[0] + r[c][1] * t[1] + r[c][2] * t[2]);
+        }
+        o[15] = 1.0;
+        o
+    }
+
     /// 列主矩阵 → (平移 3, 旋转 4, 缩放 3)：骨骼局部 TRS 的拆解。
     fn trs_of(m: glam::Mat4) -> [f32; 10] {
         let (s, r, t) = m.to_scale_rotation_translation();
@@ -239,8 +283,13 @@ pub mod pygame_modelparse {
 
         /// skins() -> list[dict]：蒙皮表——joints（**骨骼号**，指向
         /// mesh()["bones"]，也就是顶点 JOINTS_0 的编号空间）+
-        /// inverse_bind（平铺 16×n 列主逆绑定矩阵）。GPU 蒙皮的
-        /// `骨矩阵 = 骨世界矩阵 × inverse_bind` 就差这一份。
+        /// inverse_bind（平铺 16×n 列主逆绑定矩阵）+ bind_space（16 列主，
+        /// 网格节点在静止姿态下的世界矩阵）。
+        ///
+        /// inverse_bind 已经右乘过 bind_space⁻¹：顶点是展平到场景空间的，
+        /// 而 glTF 的逆绑定是网格节点局部空间的，两者差一个 bind_space。
+        /// 这样一来 `骨矩阵 = 骨世界矩阵 × inverse_bind` 可以直接作用在
+        /// mesh() 的 vertices 上，且绑定姿态下恒为单位阵。
         #[pymethod]
         fn skins(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
             let rig = self
@@ -273,9 +322,26 @@ pub mod pygame_modelparse {
                 if joints.iter().any(|&j| j < 0) {
                     continue; // 这副蒙皮没进展平骨架，跳过
                 }
+                // 顶点是展平成「场景空间」的（网格节点及其祖先的变换已经烘进
+                // positions），而 glTF 的 inverse_bind 是「网格节点局部」空间的，
+                // 两者差一个网格节点世界矩阵 R：绑定姿态下恒有 骨世界 × 逆绑定
+                // = R。把 R⁻¹ 右乘进逆绑定，绑定姿态回到单位阵，骨世界 × 逆绑定
+                // 才是能直接作用在顶点上的那一份（等价于 three.js 的
+                // bindMatrixInverse）。R 同时作为 bind_space 返回，供摆放用。
                 let mut ibm: Vec<f32> = Vec::with_capacity(joints.len() * 16);
                 for m in s.inverse_bind.iter().take(joints.len()) {
                     ibm.extend_from_slice(m);
+                }
+                let bind_space = if ibm.len() >= 16 {
+                    let b0 = &mesh.skeleton[joints[0] as usize];
+                    mat4_mul(&b0.matrix, &ibm[..16])
+                } else {
+                    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+                };
+                let rinv = mat4_inv_affine(&bind_space);
+                for k in 0..joints.len() {
+                    let m = mat4_mul(&ibm[k * 16..k * 16 + 16], &rinv);
+                    ibm[k * 16..k * 16 + 16].copy_from_slice(&m);
                 }
                 let d = vm.ctx.new_dict();
                 let name = s.name.clone().unwrap_or_default();
@@ -289,6 +355,8 @@ pub mod pygame_modelparse {
                     .map_err(|e| vm.new_runtime_error(format!("关节表写入失败: {e:?}")))?;
                 d.set_item("inverse_bind", floats(vm, ibm.iter()), vm)
                     .map_err(|e| vm.new_runtime_error(format!("逆绑定写入失败: {e:?}")))?;
+                d.set_item("bind_space", floats(vm, bind_space.iter()), vm)
+                    .map_err(|e| vm.new_runtime_error(format!("绑定空间写入失败: {e:?}")))?;
                 out.push(d.into());
             }
             Ok(vm.ctx.new_list(out).into())
