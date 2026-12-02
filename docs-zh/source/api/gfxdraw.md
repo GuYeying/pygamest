@@ -1,8 +1,9 @@
 # pygame.gfxdraw
 
-形状生成器（`gen_*`）产出顶点数据 → `draw_batch` 一口入批——2D/3D
-几何共用这一条通道：**参数自包含**（`transform` / `color` / `wireframe` /
-`blend` kwargs，one-shot 语义统一——本次是本次、下次是下次）。
+形状生成器（`gen_*`）产出 GPU 侧几何（`VertexBuf`）→ `draw_batch`
+一口入批——2D/3D 几何共用这一条通道：**参数自包含**（`transform` /
+`color` / `wireframe` / `blend` kwargs，one-shot 语义统一——本次是
+本次、下次是下次）。
 
 ```{note}
 首参 `f` 是**渲染会话**（`with screen.render() as f` 的 `f`，
@@ -91,20 +92,31 @@ with screen.render() as t:
   `reset_transform` 不存在，变换只有 per-call `transform=` 一条路）
 - `color=None`：会话当前色，**默认引擎紫 `(128, 0, 128)`**——彩色场景
   务必逐个给色（否则一屏同色分不清结构）
-- `wireframe=None`：沿用会话当前线框开关
+- `wireframe=None`：沿用会话当前线框开关。三角网格开线框会按**去重边**
+  转成线段（`gen_rect` = 4 边框 + 1 条对角线，不是 6 条重复边），
+  首次构建惰性索引、之后复用
 - `blend=None`：`alpha`（取值见页首 note）
 - 剔除**不收 kwarg**——随 `buf.cull`（见页首[剔除随数据]）
 
-数据形态为**位置流**（每点 x,y,z 三分量），颜色、uv、索引全部在入批
-时烘焙——数据全程 Rust 侧流转，Python 侧无逐顶点 tuple 摆渡。
+`VertexBuf` 内部是**完整几何**（每顶点 `pos3 + uv2 + color4`，32 字节，
+与 sprite 顶点逐位同构）。`transform=` / `color=` 仍在**上传前**
+烘进顶点（CPU 烘焙，语义与旧版一致），烘好的结果按
+(几何版本 × transform × color) 缓存在 GPU 侧——同一个 `VertexBuf`
+反复画只建一次缓冲，每帧零重传。渲染走 starfish-gfx 的
+`shape_pipeline`。
 
 #### <span class="c-func">VertexBuf()</span>
 
-顶点位置流容器。`add_point(x, y)`（z=0）/ `add_point3(x, y, z)` 单点
+几何容器（非裸位置流——每顶点自带 uv 与颜色槽位，灌入时 uv 记 `(0,0)`、
+颜色记白）。`add_point(x, y)`（z=0）/ `add_point3(x, y, z)` 单点
 追加；`add_points(flat)` 扁平一维数组批量追加（一次调用，Rust 内
 解包）；`extend(data)` bytes 直拷（f32 LE 内存块，长度须为 12 的
 倍数——`struct.pack` / `array` / numpy 产出零解包）；`set_indices(
 indices)` 设置索引；`clear()` 清空复用容器。
+
+**版本计数**：任何写操作（加点 / 设索引 / 改 `topology` / 改 `cull`）
+让几何版本 +1，旧 GPU 变体自然失效、按需重建——改完再画即可，不用
+手动 "upload"。
 
 **`topology` 属性**（可读写）：`"triangles"`（默认）/ `"lines"`——
 自定义流的图元解释覆写口。
@@ -130,10 +142,15 @@ pygame.gfxdraw.draw_batch(t, buf)
 提交。`blend` 是**本次绘制的管线状态**（不落回会话，见页首 note）；
 剔除走 `data.cull`（无 kwarg——传了即 `TypeError`）。
 
+同一个 `VertexBuf` 可以在多帧、多处反复提交：几何不变、只换
+`transform`/`color` 时各建一份 GPU 变体（上限 16 份，超出清空重建）；
+完全相同的绘制参数直接复用已上传缓冲。
+
 #### 生成器族（gen_*）
 
-Rust 内生成位置流，返回 `VertexBuf`——性能与生成全程不落地 Python
-一致。2D 形状产出为**原点中心局部坐标**（`gen_line`/`gen_polygon`
+Rust 内生成几何（顶点已带 uv/颜色槽位），返回 `VertexBuf`——性能与
+生成全程不落地 Python 一致。2D 形状产出为**原点中心局部坐标**
+（`gen_line`/`gen_polygon`
 系例外——输入点即局部坐标）。**拓扑烤入**：填充族 → `triangles`、
 `*_outline`/`line`/`arc` → `lines`。**剔除烤入**：闭实体 →
 `back`、开薄面 / 2D 族 → `none`：

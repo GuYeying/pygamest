@@ -189,7 +189,7 @@ pub(crate) fn init(vm: &VirtualMachine) -> PyResult<()> {
     renderers.insert(
         renderer_key,
         egui_starfish_we::SfEguiRenderer::new(egui_wgpu::Renderer::new(
-            &gpu.device,
+            &gpu.raw_device(),
             renderer_key.0,
             egui_wgpu::RendererOptions {
                 msaa_samples: renderer_key.1,
@@ -413,7 +413,7 @@ fn discard_output(rt: &mut EguiRuntime, mut output: egui::FullOutput) {
         for r in rt.renderers.values_mut() {
             for (id, deltas) in &output.textures_delta.set {
                 for delta in deltas {
-                    r.update_texture(&gpu.device, &gpu.queue, *id, delta);
+                    r.update_texture(gpu.raw_device(), gpu.raw_queue(), *id, delta);
                 }
             }
             for id in &output.textures_delta.free {

@@ -2125,7 +2125,7 @@ pub(crate) mod render {
             .flat_map(|f| f.to_le_bytes())
             .collect();
         if let Some(gpu) = sf::gpu_info() {
-            gpu.queue.write_buffer(&buf.inner, 0, &bytes);
+            gpu.raw_queue().write_buffer(&buf.inner, 0, &bytes);
         }
     }
 

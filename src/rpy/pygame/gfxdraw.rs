@@ -396,38 +396,110 @@ use std::cell::Cell;
         // transform= 赋予），数据全程不落地 Python 逐顶点结构。draw 函
         // 数族保持 one-shot（pygame 兼容语义）不变。
 
-        /// VertexBuf：顶点位置流容器（Rust Vec 持有——py 侧零逐顶点
-        /// tuple 摆渡）。三条填充通道：add_point 单点 / add_points 扁平
-        /// 数组 / extend bytes 直拷；gen_* 生成器产出同类型。
+        /// VertexBuf：顶点批容器（**几何单一数据源 + GPU 变体缓存**）
+        ///
+        /// 三条填充通道：add_point 单点 / add_points 扁平数组 / extend
+        /// bytes 直拷；gen_* 生成器产出同类型。数据写进
+        /// [`starfish_gfx::Geometry`]（gen 的原始产物），绘制时按
+        /// (几何版本 × transform × color) 取（或建）显存里的
+        /// [`starfish_gfx::VertexBuf`]——同键第二次绘制零上传、零顶点展开。
         ///
         /// **拓扑随数据走**（2026-11-25 定约——替代全局 set_topology
         /// sticky 状态）：线族生成器烤入 Lines、填充族 Triangles；py 可
         /// 经 `buf.topology` 属性覆写（"triangles"/"lines"）控制自己的
-        /// 顶点数据解释——push 按缓冲自带拓扑分仓，零 sticky 陷阱。
-        /// **内外约定随数据走**（2026-11-28 定约）：闭实体生成器烤入
-        /// `buf.cull = "back"`（生成器是唯一知道绕序朝向的一方），开薄
-        /// 面/2D 族恒 "none"；线拓扑无面忽略剔除。cull 与 VertexBuf
-        /// 强绑定——draw_batch 的 cull kwarg 退役。
+        /// 顶点数据解释。**内外约定随数据走**（2026-11-28 定约）：闭实体
+        /// 生成器烤入 `buf.cull = "back"`（生成器是唯一知道绕序朝向的
+        /// 一方），开薄面/2D 族恒 "none"；线拓扑无面忽略剔除。
         #[derive(PyPayload)]
         #[pyattr]
         #[pyclass(module = "pygame.gfxdraw", name = "VertexBuf", unhashable = true)]
         pub(crate) struct PyVertexBuf {
-            /// 扁平位置流 [x,y,z × N]
-            pub(crate) points: std::cell::RefCell<Vec<f32>>,
-            /// 可选索引（空 = 按拓扑逐 3/逐 2 解释）
-            pub(crate) indices: std::cell::RefCell<Vec<u16>>,
-            /// push 拓扑（None = Triangles；线族生成器烤入 Lines）
-            pub(crate) topology: std::cell::RefCell<Option<starfish_pygame::render::batch::BatchTopology>>,
-            /// 剔除约定（None = "none"；闭实体生成器烤入 "back"）
-            pub(crate) cull: std::cell::RefCell<Option<String>>,
-            /// 深度约定（None = 跟随通道深度；False = 本批不测不写深度
-            /// ——3D 场景里调试线恒压最前）
+            /// 几何（gen 的产物；add_point/extend/set_indices 直接写这里）
+            pub(crate) geometry: std::cell::RefCell<starfish_gfx::Geometry>,
+            /// 几何版本（任何写操作 +1；GPU 变体缓存按此失效）
+            pub(crate) rev: std::cell::Cell<u64>,
+            /// 拓扑（None = Triangles；线族生成器烤入 Lines）
+            pub(crate) topology: std::cell::RefCell<Option<starfish_gfx::Topology>>,
+            /// 剔除约定（None = none；闭实体生成器烤入 Back）
+            pub(crate) cull: std::cell::RefCell<Option<starfish_gfx::Cull>>,
+            /// 深度约定（None = 跟随通道深度；False = 本批不测不写深度）
             pub(crate) depth: std::cell::RefCell<Option<bool>>,
+            /// GPU 变体缓存（键 = 几何版本 × transform × color）
+            pub(crate) cache: std::cell::RefCell<Vec<CachedVariant>>,
+        }
+
+        /// 已上传的几何变体（transform / color 烘焙后的显存副本）
+        pub(crate) struct CachedVariant {
+            pub(crate) rev: u64,
+            pub(crate) transform: Option<glam::Mat4>,
+            pub(crate) color: [f32; 4],
+            pub(crate) buf: std::sync::Arc<starfish_gfx::VertexBuf>,
+        }
+
+        impl PyVertexBuf {
+            /// 当前拓扑（None = Triangles）
+            pub(crate) fn topology_now(&self) -> starfish_gfx::Topology {
+                self.topology
+                    .borrow()
+                    .unwrap_or(starfish_gfx::Topology::Triangles)
+            }
+
+            /// 当前剔除（None = None）
+            pub(crate) fn cull_now(&self) -> starfish_gfx::Cull {
+                self.cull.borrow().unwrap_or(starfish_gfx::Cull::None)
+            }
+
+            /// 取（或建）本次绘制要用的 GPU 缓冲
+            ///
+            /// `transform` / `color` 烘焙进顶点（与旧 CPU 路径逐位同构：
+            /// `transform_point3` 同矩阵、色为逐顶点覆盖）。两者都缺省且
+            /// 已有同键条目时零上传。缓存上限 16 条，超出清空重建
+            /// （每帧动 transform 的用法命中率低，清空成本可忽略）。
+            pub(crate) fn variant(
+                &self,
+                access: &starfish_render::render_resource_access::RenderResourceAccess,
+                transform: Option<glam::Mat4>,
+                color: [f32; 4],
+            ) -> std::sync::Arc<starfish_gfx::VertexBuf> {
+                let rev = self.rev.get();
+                if let Some(hit) = self
+                    .cache
+                    .borrow()
+                    .iter()
+                    .find(|v| v.rev == rev && v.transform == transform && v.color == color)
+                {
+                    return hit.buf.clone();
+                }
+                let mut geo = self.geometry.borrow().clone();
+                if let Some(m) = transform {
+                    geo = geo.transformed(&m);
+                }
+                for v in &mut geo.vertices {
+                    v.color = color;
+                }
+                let buf = std::sync::Arc::new(starfish_gfx::VertexBuf::from_parts(
+                    access,
+                    &geo,
+                    self.topology_now(),
+                    self.cull_now(),
+                ));
+                let mut cache = self.cache.borrow_mut();
+                if cache.len() >= 16 {
+                    cache.clear();
+                }
+                cache.push(CachedVariant {
+                    rev,
+                    transform,
+                    color,
+                    buf: buf.clone(),
+                });
+                buf
+            }
         }
 
         impl std::fmt::Debug for PyVertexBuf {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("VertexBuf(<pos-stream>)")
+                f.write_str("VertexBuf(<geometry>)")
             }
         }
 
@@ -441,11 +513,12 @@ use std::cell::Cell;
                 _vm: &VirtualMachine,
             ) -> PyResult<Self> {
                 Ok(Self {
-                    points: std::cell::RefCell::new(Vec::new()),
-                    indices: std::cell::RefCell::new(Vec::new()),
+                    geometry: std::cell::RefCell::new(starfish_gfx::Geometry::default()),
+                    rev: std::cell::Cell::new(0),
                     topology: std::cell::RefCell::new(None),
                     cull: std::cell::RefCell::new(None),
                     depth: std::cell::RefCell::new(None),
+                    cache: std::cell::RefCell::new(Vec::new()),
                 })
             }
         }
@@ -456,12 +529,8 @@ use std::cell::Cell;
             /// gen_* 已按语义烤入，覆写用于自定义流的解释控制）
             #[pygetset]
             fn topology(&self) -> String {
-                match self
-                    .topology
-                    .borrow()
-                    .unwrap_or(starfish_pygame::render::batch::BatchTopology::Triangles)
-                {
-                    starfish_pygame::render::batch::BatchTopology::Lines => "lines".to_owned(),
+                match self.topology_now() {
+                    starfish_gfx::Topology::Lines => "lines".to_owned(),
                     _ => "triangles".to_owned(),
                 }
             }
@@ -472,8 +541,8 @@ use std::cell::Cell;
                     .to_str()
                     .ok_or_else(|| vm.new_value_error("topology 含非 UTF-8 字符"))?;
                 let topo = match s {
-                    "triangles" => starfish_pygame::render::batch::BatchTopology::Triangles,
-                    "lines" => starfish_pygame::render::batch::BatchTopology::Lines,
+                    "triangles" => starfish_gfx::Topology::Triangles,
+                    "lines" => starfish_gfx::Topology::Lines,
                     other => {
                         return Err(vm.new_value_error(format!(
                             "topology 未识别：{other:?}（triangles/lines）"
@@ -481,6 +550,8 @@ use std::cell::Cell;
                     }
                 };
                 *self.topology.borrow_mut() = Some(topo);
+                // 拓扑影响管线选择（VertexBuf 内固化的状态），版本 +1 失效缓存
+                self.rev.set(self.rev.get() + 1);
                 Ok(())
             }
 
@@ -488,10 +559,10 @@ use std::cell::Cell;
             /// 烤入 "back"，开薄面/2D 族恒 "none"；线拓扑无面忽略剔除）
             #[pygetset]
             fn cull(&self) -> String {
-                self.cull
-                    .borrow()
-                    .clone()
-                    .unwrap_or_else(|| "none".to_owned())
+                match self.cull_now() {
+                    starfish_gfx::Cull::Back => "back".to_owned(),
+                    starfish_gfx::Cull::None => "none".to_owned(),
+                }
             }
 
             #[pygetset(setter)]
@@ -499,14 +570,18 @@ use std::cell::Cell;
                 let s = value
                     .to_str()
                     .ok_or_else(|| vm.new_value_error("cull 含非 UTF-8 字符"))?;
-                match s {
-                    "none" | "back" => *self.cull.borrow_mut() = Some(s.to_owned()),
+                let cull = match s {
+                    "none" => starfish_gfx::Cull::None,
+                    "back" => starfish_gfx::Cull::Back,
                     other => {
                         return Err(vm.new_value_error(format!(
                             "cull 未识别：{other:?}（none/back）"
                         )))
                     }
-                }
+                };
+                *self.cull.borrow_mut() = Some(cull);
+                // 剔除固化进 VertexBuf 状态，版本 +1 失效缓存
+                self.rev.set(self.rev.get() + 1);
                 Ok(())
             }
 
@@ -538,17 +613,27 @@ use std::cell::Cell;
             /// add_point(x, y)：追加 2D 点（z=0）。
             #[pymethod]
             fn add_point(&self, x: f64, y: f64) {
-                self.points
+                self.geometry
                     .borrow_mut()
-                    .extend([x as f32, y as f32, 0.0f32]);
+                    .vertices
+                    .push(starfish_gfx::ShapeVertex::new(
+                        [x as f32, y as f32, 0.0],
+                        [1.0; 4],
+                    ));
+                self.rev.set(self.rev.get() + 1);
             }
 
             /// add_point3(x, y, z)：追加 3D 点。
             #[pymethod]
             fn add_point3(&self, x: f64, y: f64, z: f64) {
-                self.points
+                self.geometry
                     .borrow_mut()
-                    .extend([x as f32, y as f32, z as f32]);
+                    .vertices
+                    .push(starfish_gfx::ShapeVertex::new(
+                        [x as f32, y as f32, z as f32],
+                        [1.0; 4],
+                    ));
+                self.rev.set(self.rev.get() + 1);
             }
 
             /// add_points(flat)：扁平一维数组批量追加
@@ -568,7 +653,12 @@ use std::cell::Cell;
                         vals.len()
                     )));
                 }
-                self.points.borrow_mut().extend(vals);
+                let mut geo = self.geometry.borrow_mut();
+                geo.vertices.extend(vals.chunks_exact(3).map(|c| {
+                    starfish_gfx::ShapeVertex::new([c[0], c[1], c[2]], [1.0; 4])
+                }));
+                drop(geo);
+                self.rev.set(self.rev.get() + 1);
                 Ok(())
             }
 
@@ -584,52 +674,48 @@ use std::cell::Cell;
                         bytes.len()
                     )));
                 }
-                let mut out = self.points.borrow_mut();
-                for chunk in bytes.chunks_exact(4) {
-                    out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                let mut geo = self.geometry.borrow_mut();
+                for chunk in bytes.chunks_exact(12) {
+                    let x = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    let y = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                    let z = f32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+                    geo.vertices
+                        .push(starfish_gfx::ShapeVertex::new([x, y, z], [1.0; 4]));
                 }
+                drop(geo);
+                self.rev.set(self.rev.get() + 1);
                 Ok(())
             }
 
             /// set_indices(indices)：设置索引（空 = 按拓扑逐组解释）。
             #[pymethod]
             fn set_indices(&self, indices: Vec<u16>) {
-                *self.indices.borrow_mut() = indices;
+                self.geometry.borrow_mut().indices = indices;
+                self.rev.set(self.rev.get() + 1);
             }
 
-            /// clear()：清空位置流与索引（跨帧复用容器）。
+            /// clear()：清空几何（顶点 + 索引；跨帧复用容器）。
             #[pymethod]
             fn clear(&self) {
-                self.points.borrow_mut().clear();
-                self.indices.borrow_mut().clear();
+                let mut geo = self.geometry.borrow_mut();
+                geo.vertices.clear();
+                geo.indices.clear();
+                drop(geo);
+                self.rev.set(self.rev.get() + 1);
             }
         }
 
-        /// 图元结果 → VertexBuf（生成器共用：pos 流 + 索引 + 拓扑/剔除
-        /// 约定随数据走——约定由 starfish-gfx `prim::Shape` 一并给出，
-        /// 本层不再自己判断哪个族是线、哪个族要背剔）
+        /// 图元结果 → VertexBuf（生成器共用：几何 + 拓扑/剔除约定随数据
+        /// 走——约定由 starfish-gfx `prim::Shape` 一并给出，本层不再自己
+        /// 判断哪个族是线、哪个族要背剔）
         fn shape_to_buf(s: starfish_gfx::Shape) -> PyVertexBuf {
-            use starfish_gfx::{Cull, Topology};
-            let g = s.geometry;
-            let points: Vec<f32> = g
-                .vertices
-                .iter()
-                .flat_map(|v| v.pos.iter().copied())
-                .collect();
-            let topology = match s.topology {
-                Topology::Triangles => None, // 缺省即 Triangles
-                Topology::Lines => Some(starfish_pygame::render::batch::BatchTopology::Lines),
-            };
-            let cull = match s.cull {
-                Cull::None => None,
-                Cull::Back => Some("back".to_owned()),
-            };
             PyVertexBuf {
-                points: std::cell::RefCell::new(points),
-                indices: std::cell::RefCell::new(g.indices),
-                topology: std::cell::RefCell::new(topology),
-                cull: std::cell::RefCell::new(cull),
+                geometry: std::cell::RefCell::new(s.geometry),
+                rev: std::cell::Cell::new(0),
+                topology: std::cell::RefCell::new(Some(s.topology)),
+                cull: std::cell::RefCell::new(Some(s.cull)),
                 depth: std::cell::RefCell::new(None),
+                cache: std::cell::RefCell::new(Vec::new()),
             }
         }
 
@@ -657,37 +743,24 @@ use std::cell::Cell;
         fn draw_stream_core(
             vm: &VirtualMachine,
             f: &PyObjectRef,
-            topo: BatchTopology,
-            points: &[f32],
-            indices: &[u16],
+            buf: &PyVertexBuf,
             transform: Option<glam::Mat4>,
             color: Option<[f32; 4]>,
             state: DrawState,
             wireframe: bool,
-            depth: Option<bool>,
         ) -> PyResult<()> {
-            // per-call transform CPU 烘（affine——与旧 batch bake 的
-            // transform_point3 逐位同构）
-            let baked;
-            let points = match transform {
-                Some(m) => {
-                    baked = points
-                        .chunks_exact(3)
-                        .flat_map(|c| {
-                            let p = m.transform_point3(glam::Vec3::new(c[0], c[1], c[2]));
-                            [p.x, p.y, p.z]
-                        })
-                        .collect::<Vec<f32>>();
-                    &baked[..]
-                }
-                None => points,
-            };
-            // 段级深度随数据（VertexBuf.depth）：push 时临时落到 batch 段，
-            // 推完还原——不污染后续图元的会话态
+            let depth = *buf.depth.borrow();
+            // GPU 侧变体缓存要 access（同一 device；格式无关——只建 buffer）
+            let gpu = starfish_pygame::render::gpu_info().ok_or_else(|| {
+                vm.new_runtime_error("GPU 未就绪（set_mode 之后才能绘制）")
+            })?;
+            // transform / color 在 GPU 缓冲层烘焙（VertexBuf::variant），
+            // 与旧 CPU 路径逐位同构；段级深度临时落到 batch 段，推完还原。
             let push = |b: &mut starfish_pygame::render::batch::Batch, c: [f32; 4]| {
+                let arc = buf.variant(&gpu.access, transform, c);
                 let prev = b.depth_snapshot();
                 b.set_depth(depth);
-                b.push_stream_state(topo, points, indices, c, state, wireframe);
+                b.push_vertex_buf(arc, Some(state.blend), wireframe);
                 b.set_depth(prev);
             };
             match route(f, vm)? {
@@ -751,33 +824,14 @@ use std::cell::Cell;
         /// 闭实体 gen_* 烤入 "back"，buf.cull 属性可覆写）。
         #[pyfunction]
         fn draw_batch(args: DrawBatchArgs, vm: &VirtualMachine) -> PyResult<()> {
-            let cull = args.data.cull.borrow().clone();
-            let state = DrawState::from_names(args.blend.as_deref(), cull.as_deref())
+            // 剔除随 buf（VertexBuf.cull 固化进管线状态），本口只管混合档
+            let state = DrawState::from_names(args.blend.as_deref(), None)
                 .map_err(|e| vm.new_value_error(e))?;
             let wireframe = args.wireframe.unwrap_or(false);
-            let topo = args
-                .data
-                .topology
-                .borrow()
-                .unwrap_or(BatchTopology::Triangles);
-            let points = args.data.points.borrow().clone();
-            let indices = args.data.indices.borrow().clone();
-            let depth = *args.data.depth.borrow();
             let transform = args.transform.as_ref().map(|m| m.0.get());
             let color = args.color.as_ref().map(sf_color);
-            // 唯一渲染路径：与 3D 便捷口共用 draw_stream_core
-            draw_stream_core(
-                vm,
-                &args.f,
-                topo,
-                &points,
-                &indices,
-                transform,
-                color,
-                state,
-                wireframe,
-                depth,
-            )
+            // 唯一渲染路径：gfx 几何缓冲 → pygame 批的几何段（gfx 管线）
+            draw_stream_core(vm, &args.f, &args.data, transform, color, state, wireframe)
         }
 
         // ── set_blend_mode / set_cull_mode 已删除（2026-11-28 用户定夺：
