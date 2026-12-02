@@ -198,8 +198,8 @@ pygame.gfxdraw.draw_surface(t, sheet,
 | 口 | 签名要点 |
 |---|---|
 | `draw_spine` | `draw_spine(f, skeleton, pages, transform=None)`——spine 命令流 → 网格上屏 |
-| `draw_ozz_quads` | `draw_ozz_quads(f, player, scale=1.0, cx=0.0, cy=0.0, size=14.0, transform=None)`——ozz 关节盒体 |
-| `draw_ozz_bones` | `draw_ozz_bones(f, player, scale=1.0, cx=0.0, cy=0.0, transform=None)`——骨架线（调试形态） |
+| `draw_ozz_quads` | `draw_ozz_quads(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, size=14.0, transform=None)`——ozz 关节盒体 |
+| `draw_ozz_bones` | `draw_ozz_bones(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, transform=None)`——骨架线（调试形态） |
 
 **`mesh` 口已删除**（2026-11-28——能力是自建管线路线的严格真子集：2D
 锁死、单一均匀色、状态不可控、零例案使用）。带贴图几何/特效/3D 网格

@@ -9,233 +9,351 @@
 
 3D 骨骼动画绑定——上游
 [ozz-animation-rs](https://github.com/SlimeYummy/ozz-animation-rs)
-（MPL-2.0，ozz-animation 的 Rust 移植），经 pygame_ozz 兄弟 crate 的
-`Player` 会话（采样→局部→模型矩阵三段 job 薄封装）。**独立顶层 Python
-模块**（`import pygame_ozz` 直达）。
+（MPL-2.0，ozz-animation 的 Rust 移植）。**独立顶层 Python 模块**
+（`import pygame_ozz` 直达）。
 
 ```{note}
 [工具链] 上游使用 std::simd——**需 nightly rustc 构建**。feature `ozz`
-门控（不在 default——stable 默认构建不含本模块）；宿主侧
-`cargo +nightly build --features ozz` 激活后 import 可用。
+门控（不在 default）。
 
-[数据流] `demo_player()` / `OzzPlayer(skeleton_path, animation_path)`
-→ `sample(ratio)` → `model_matrices()`（每关节 16 f32 列主矩阵流，
-**f32 Array 句柄**——引擎蒙皮 mesh draw 面落地后接 GPU；v1 数据出口）。
-关节坐标同理走 `joint_positions_xy()`（Array）与 `joint_bounds_xy()`
-（4 个数的包围盒）。
+[句柄] 五个类型各管一件事，互相不藏状态：
+`Skeleton` 骨架资产 / `Clip` 关键帧资产 / `Sampler` 播放开关 /
+`Pose` 一帧局部 TRS / `Mask` 每骨权重。
+混合只有两个入口：`blend`（两层）和 `fold`（N 层）。
 
-[测试链] `demo_player()` 内嵌 ozz playback 测试资产（零资产直构）。
+[数据流] `sampler.pose(phase)` → `Pose` →（可选 `blend`/`fold`）→
+`skel.model_matrices(pose)`（每关节 16 f32 列主矩阵流，**f32 Array 句柄**
+——蒙皮 mesh 直接接 GPU）。关节坐标走 `skel.joint_positions_xy(pose)`，
+包围盒走 `skel.joint_bounds_xy(pose)`。
+
+[测试链] `demo_skeleton()` / `demo_clip()` 内嵌 ozz playback 测试资产
+（零资产直构）。
 ```
 
 ## <span class="c-func">函数</span>
 
-#### <span class="c-func">demo_player() -> OzzPlayer</span>
+#### <span class="c-func">demo_skeleton() -> Skeleton</span>
 
-playback 测试资产直构（零资产测试链）。
+playback 测试资产直构（67 骨，零资产测试链）。
 
-#### <span class="c-func">player_from_bytes(skeleton_bytes, animation_bytes) -> OzzPlayer</span>
+#### <span class="c-func">demo_clip(loop=True) -> Clip</span>
 
-从**内存字节**建会话（`OzzPlayer` 那条要落盘的路径的免盘版）——配
-`SkeletonBuilder` / `AnimationBuilder` 用，资产直接由数据现造：
+同一份内嵌动画资产直构（8.6 s，配 `demo_skeleton()`）。
+
+#### <span class="c-func">blend(base, pose, w, rest, mask=None, mode="override", out=None) -> Pose</span>
+
+两层混合：`base` 满权重打底，`pose` 按 `w` 掺进去。
 
 ```python
-skel = sb.to_bytes()
-anim = ab.to_bytes()
-player = pygame_ozz.player_from_bytes(skel, anim)
+mixed = pygame_ozz.blend(walk, run, speed, rest)              # 速度混合
+upper = pygame_ozz.blend(mixed, guard, aim, rest, mask)       # 上半身叠持枪
 ```
+
+`rest` 是**栈级零位**（见下），必填；`mask` 只作用于 `pose` 这一层；
+`mode="additive"` 时 `pose` 按"`rest⁻¹∘pose` 的增量"叠加，`w=0` 不改变底；
+`out=` 传入已有 Pose 则原地写入并返回该句柄（省一次分配）。
+
+#### <span class="c-func">fold(layers, rest, out=None) -> Pose</span>
+
+N 层一次出最终 pose——每帧组装混合栈就用它，不要再串多次 `blend`：
+
+```python
+pose = pygame_ozz.fold([
+    pygame_ozz.Layer(walk, 1.0 - speed),
+    pygame_ozz.Layer(run, speed),
+    pygame_ozz.Layer(guard, aim, upper),
+], rest)
+```
+
+权重代数：对第 i 层第 j 根骨 `e = w·mask[j]`，显式权重
+`p_i = e_i·Π_{k>i}(1 - e_k)`，缺额 `1 - Σp_i` 连续记到 `rest` 上。
+所以"mask 只盖上半身、下半身保持底"不需要特例，也不会在低权重处被硬拽回
+rest（ozz `BlendingJob` 默认 `threshold=0.1` 的跳变即来于此）。
+`weight <= 0` 的层等价于不存在；additive 层排在所有 override 层之后按顺序叠加。
 
 ## <span class="c-class">类</span>
 
-### <span class="c-class">SkeletonBuilder —— 用数据造骨架</span>
+### <span class="c-class">Skeleton —— 骨架锚点</span>
 
-上游 `ozz-animation-rs` 只有读侧（`Skeleton::from_archive`），没有 builder
-/writer，所以本 crate 在 `build.rs` 里按读侧格式反推了写出器：写出来的
-就是标准 `.ozz` 字节，`from_archive` 与 `player_from_bytes` 都认。
+#### <span class="c-func">Skeleton.from_bytes(bytes) -> Skeleton</span>
 
-#### <span class="c-func">SkeletonBuilder()</span>
-
-空骨架。
-
-#### <span class="c-func">add_joint(name, parent, translation, rotation, scale)</span>
-
-加一根骨。`parent` 传 -1 为根，**父必须在子之前加**（顺序就是骨号）；
-`rotation` 是 `[x, y, z, w]` 单位四元数，`scale` 常传 `[1,1,1]`。
-`pygame_modelparse.mesh()["bones"]` 的 `name/parent/t/r/s` 正好对位。
-
-#### <span class="c-func">add_bones(bones)</span>
-
-一次把 `mesh()["bones"]` 整批转成关节——等价于对每项调 `add_joint`，
-但不用在 Python 里写循环：
+从 `.ozz` 骨架字节构建。文件 IO 走 `pygame.io.read(path)`：
 
 ```python
-sb = pygame_ozz.SkeletonBuilder()
-sb.add_bones(me["bones"])
+skel = pygame_ozz.Skeleton.from_bytes(pygame.io.read("skeleton.ozz"))
 ```
 
-每项要 `name/parent/t/r/s`，缺字段或父不在已有关节之内都会抛 ValueError。
+#### <span class="c-func">Skeleton.from_bones(bones) -> Skeleton</span>
 
-#### <span class="c-func">count() -> int</span>
-
-已加骨数。
-
-#### <span class="c-func">to_bytes() -> bytes</span>
-
-骨架资产。空骨架、父索引越界或骨过多抛 ValueError。
-
-### <span class="c-class">AnimationBuilder —— 逐帧攒动画</span>
-
-#### <span class="c-func">AnimationBuilder(name="")</span>
-
-#### <span class="c-func">add_frame(time, locals)</span>
-
-一帧：`time` 是秒（首帧请从 0 起），`locals` 是**全骨平铺的 10×骨数**
-个数——每根骨 `t3 r4 s3`，骨序必须与骨架一致（`modelparse.bake()` 的
-`locals` 切片直接喂）。`locals` 收 `render.Array`（f32）或 list，前者
-不逐元素进 Python 堆。帧数、骨数在 `to_bytes()` 时才校验一致。
-
-#### <span class="c-func">add_baked(baked)</span>
-
-一次把 `modelparse.bake()` 的返回整批加进来（读 `times` + `locals`，
-按帧数切好），等价于逐帧 `add_frame`：
+直接把 `pygame_modelparse.mesh()["bones"]` 转成骨架（等价于
+`SkeletonBuilder().add_bones()` 再 `from_bytes`，少一次字节往返）：
 
 ```python
-ab = pygame_ozz.AnimationBuilder(name)
-ab.add_baked(m.bake(0, 24.0))
+skel = pygame_ozz.Skeleton.from_bones(mesh["bones"])
 ```
 
-`locals` 长度对不上帧数、或骨数与前面几帧不一致都会抛 ValueError。
-
-#### <span class="c-func">count() -> int</span> / <span class="c-func">duration() -> float</span>
-
-已加帧数 / 最后一帧时间。
-
-#### <span class="c-func">to_bytes() -> bytes</span>
-
-动画资产。骨数前后不一致、帧时间不递增都会抛 ValueError。
-
-写出时会替你做两件"数据整理"，都不改变每一帧的姿态：
-
-- **时间点归一化**：ozz 的 `ratio`（0..1）是直接和存档里的 timepoints 比大
-  小的（`sampling_job::key_ratio`），中间没有乘时长这一步，所以存档里的
-  timepoints 必须是比例值。`add_frame()` 照旧收秒，归一化在写出时完成；
-  `duration()` 与 `OzzPlayer.duration()` 仍是真实秒数。
-- **四元数半球对齐**：ozz 的插值是 `nlerp`（纯 lerp + 归一，**没有最短路径
-  判断**）。同一根骨相邻两帧若四元数反号（`dot < 0`，`q` 与 `-q` 是同一个
-  旋转的两种写法），插值会走长弧、中途穿过近零长度再归一——姿态表现为
-  "凭空拧一下"。写出时按骨逐帧翻符号，保证 `dot ≥ 0`。
-
-> 注意：`modelparse.bake()` 的 `locals` **不保证**符号连续，反号是烘焙侧的
-> 正常现象（四元数本身就有双覆盖）。要自己做插值的话，先按同样规则掰到同
-> 一个半球，别直接对原始键做 lerp。
-
-### <span class="c-class">OzzPlayer —— 采样会话</span>
-
-#### <span class="c-func">OzzPlayer(skeleton_path, animation_path)</span>
-
-从两个 .ozz 文件**路径**构建（skeleton.ozz + animation.ozz——ozz offline
-工具导出）。路径进、对象出：读文件在绑定层闭环，Python 不碰字节。
+每项要 `name/parent/t/r/s`，父必须在子之前。
 
 ##### <span class="c-func">num_joints() -> int</span>
 
 关节数。
 
-##### <span class="c-func">joint_names() -> list[str]</span>
+##### <span class="c-func">id() -> int</span>
 
-关节名表（骨序）。
+骨架指纹（骨名序列 + 父索引的 FNV-1a）。**跨骨架混合会被拒绝**：
+`Pose`/`Mask` 自带指纹，`blend`/`fold` 一比对不上就抛 ValueError。
 
-##### <span class="c-func">duration() -> float</span>
+##### <span class="c-func">joint_names() -> list[str]</span> / <span class="c-func">joint_parents() -> list[int]</span>
 
-动画时长（秒）。
+骨名表 / 父索引（根 = -1），都按骨序。
 
-##### <span class="c-func">sample(ratio)</span>
+##### <span class="c-func">joint_index(name) -> int | None</span>
 
-采样动画（`ratio` 为 0..1 的归一化动画时间），重建全部关节的模型
-矩阵——每帧绘制前调用一次：
+按名反查骨号（未知名给 `None`，不抛）。
 
-```python
-player.sample(t / player.duration())
-```
+##### <span class="c-func">rest_pose() -> Pose</span>
 
-**数据口速查**——下面几个口读的都是 `sample()` 留下的同一份缓存，按要的
-东西挑一个（前四个都是句柄/少量数值，批量数据不逐元素进 Python）：
+静止姿态。它同时是混合栈的**零位**——所有 `blend`/`fold` 都要传它。
 
-| 方法 | 返回 | 什么时候用 |
-|---|---|---|
-| `model_matrices()` | f32 `Array`（16×关节数） | 自己算投影/蒙皮，或按下标取单骨矩阵（`.tolist()`） |
-| `model_matrices_padded(n)` | f32 `Array`（16×n，空槽补单位阵） | 直喂 `write_buffer` 当骨骼数组 |
-| `joint_positions_xy()` | f32 `Array`（2×关节数，平铺 x,y） | 自己画骨骼线 / 做 2D 投影 |
-| `joint_bounds_xy()` | `(minx, miny, maxx, maxy)` | 只要自适应缩放的包围盒 |
-| `joint_parents()` / `joint_names()` | `list[int]` / `list[str]` | 连线拓扑 / 骨名表 |
+##### <span class="c-func">check(pose)</span>
 
-##### <span class="c-func">model_matrices() -> render.Array</span>
+校验关节数 + 骨架指纹；不符抛 ValueError。
 
-返回模型矩阵流（每关节 16 个 f32，列主序——上一次 `sample()` 的
-缓存）。f32 `Array`：21 骨就 336 个数一次拷贝，不产生 PyFloat
-（实测 0.9 µs）；要按下标取骨矩阵就 `.tolist()` 一次——那一步 19.8 µs
-（336 个 PyFloat，与原来每次返回 list 同级），省的是**不需要 list 的
-那些调用**。
+##### <span class="c-func">mask(names, feather=1) -> Mask</span>
 
-##### <span class="c-func">model_matrices_padded(max_bones) -> render.Array</span>
+按骨名建 mask（权重 1.0）。`feather=n` 沿**子骨**方向把过渡带往下渗 n 层，
+第 d 层权重 `1 - d/(n+1)`（n=1 时直接子骨 0.5）；显式列出的骨恒为 1.0。
 
-定长版：同上，但补齐到 `max_bones` 个矩阵，空槽是单位阵——着色器里
-骨骼数组是定长写法（`array<mat4x4<f32>, N>`），这一份直接上传即可，
-不用在脚本里拼单位阵：
+##### <span class="c-func">model_matrices(pose) -> render.Array</span>
 
-```python
-player.sample(ratio)
-ac.write_buffer(bones_buf, player.model_matrices_padded(MAX_BONES))
-```
+每关节 16 个 f32（列主序）。f32 `Array`：21 骨就 336 个数一次拷贝，
+不产生 PyFloat；要按下标取骨矩阵就 `.tolist()` 一次。
 
-返回的是 f32 `Array`（21 骨补到 32 槽 = 512 个数也只是一次拷贝，
-**不产生 512 个 PyFloat**），`write_buffer()` 认它，不需要 `.tolist()`。
-实测 cesium_man 补到 32 槽 1.2 µs/次（原来走 list 要 34 µs）。
+##### <span class="c-func">model_matrices_padded(pose, max_bones) -> render.Array</span>
 
-骨数超过 `max_bones` 抛 `ValueError`（截断会静默画出错画面，不干）。
+同上但补齐到 `max_bones`，空槽单位阵——着色器 `array<mat4x4<f32>, N>`
+定长骨骼数组直接上传。超骨数抛 ValueError。
 
-##### <span class="c-func">joint_positions_xy() -> render.Array</span>
+##### <span class="c-func">joint_positions_xy(pose) -> render.Array</span>
 
-返回全部关节的世界坐标（骨序同上）——**平铺 x,y**，长度 = 2×关节数，
-f32 `Array`：自投影或自绘用。`tolist()` 之后就是
-`[x0, y0, x1, y1, ...]`，第 i 个关节在 `[2i]` / `[2i+1]`。
+全部关节世界坐标，**平铺 x,y**（长度 = 2×关节数），f32 `Array`。
 
-只要包围盒就别走这个——用 `joint_bounds_xy()`：
+##### <span class="c-func">joint_bounds_xy(pose) -> tuple[float, float, float, float]</span>
 
-##### <span class="c-func">joint_bounds_xy() -> tuple[float, float, float, float]</span>
+关节 xy 包围盒 `(minx, miny, maxx, maxy)`——自适应缩放只要这 4 个数。
 
-关节 xy 包围盒 `(minx, miny, maxx, maxy)`，自适应缩放的调用方只要这
-4 个数。未 `sample()` 时各骨都在原点，给 `(0, 0, 0, 0)`——请在
-`sample()` 之后取。
+##### <span class="c-func">joint_basis_2d(pose) -> render.Array</span>
+
+每骨 6 个数：关节位 (x, y) + 两根基向量在 xy 平面的投影方向。
+
+### <span class="c-class">Pose —— 一帧局部 TRS</span>
+
+**不带骨架**（只记骨数 + 指纹），所以能自由跨函数传递、复用缓冲。
+
+#### <span class="c-func">n_joints() -> int</span> / <span class="c-func">skel_id() -> int</span>
+
+#### <span class="c-func">joint(i) -> tuple[float × 10]</span>
+
+第 i 根骨的 `t3 r4 s3`（四元数 `x,y,z,w`）。
+
+#### <span class="c-func">set_joint(i, values)</span>
+
+写一根骨（10 个数）。逐根改权重/清零根骨平移就靠它：
 
 ```python
-minx, miny, maxx, maxy = player.joint_bounds_xy()
-scale = min(380.0 / max(1e-3, maxx - minx), 420.0 / max(1e-3, maxy - miny))
+trs = pose.joint(0)
+pose.set_joint(0, [0.0, 0.0, 0.0] + list(trs[3:]))   # 根骨平移归零
 ```
 
-实测 67 骨：`joint_bounds_xy()` 0.5 µs；老路（`joint_positions_xy()` 拿
-坐标再在 Python 扫 min/max）17 µs。
+#### <span class="c-func">to_locals() -> render.Array</span>
 
-##### <span class="c-func">joint_parents() -> list[int]</span>
+AoS 平铺（每骨 10 个数，长度 = 10×关节数）。与 `modelparse.bake()` 的
+`locals` 同格式，可直接喂 `AnimationBuilder.add_frame()`。
 
-返回每个关节的父关节序号（根关节为 -1）——骨架拓扑遍历用。
+#### <span class="c-func">copy_from(other)</span>
+
+整份覆写（骨数/指纹不符抛 ValueError）。
+
+### <span class="c-class">Clip —— 关键帧资产</span>
+
+#### <span class="c-func">Clip.from_bytes(bytes, skel, loop=True) -> Clip</span>
+
+从 `.ozz` 动画字节构建。
+
+#### <span class="c-func">Clip.from_baked(skel, baked, loop=True, name="") -> Clip</span>
+
+直接把 `pygame_modelparse.bake()` 的返回转成素材（读 `times` + `locals`）：
+
+```python
+clip = pygame_ozz.Clip.from_baked(skel, doc.bake(0, 30.0), True, "run")
+```
+
+`baked["bones"]` 与 `skel.num_joints()` 必须相等——**同一套骨序**的三份
+mixamo 文件可以共用一个骨架建多段 Clip（骨名不参与采样，只按索引）。
+
+##### <span class="c-func">duration() -> float</span> / <span class="c-func">num_tracks() -> int</span>
+
+##### <span class="c-func">is_loop() -> bool</span> / <span class="c-func">set_loop(on)</span>
+
+是否循环。**循环不是"到末帧停住"**：`Sampler.pose()` 对相位做
+`rem_euclid(1.0)`，所以把 `t/duration` 直接传进来就是无缝循环。
+
+##### <span class="c-func">sampler() -> Sampler</span>
+
+开一个播放实例（同一段 Clip 可以开多个，各自独立）。
+
+### <span class="c-class">Sampler —— 播放开关</span>
+
+#### <span class="c-func">pose(phase) -> Pose</span>
+
+采样：`phase` 是 0..1 的归一化动画时间（秒 → `phase_at(seconds)`）。
+loop 时取模，非 loop 时钳到 [0, 1]。
+
+```python
+pose = sampler.pose(sampler.phase_at(t))
+```
+
+##### <span class="c-func">duration() -> float</span> / <span class="c-func">is_loop() -> bool</span> / <span class="c-func">set_loop(on)</span>
+
+##### <span class="c-func">phase_at(seconds) -> float</span>
+
+秒 → 归一化相位（loop 时取模，否则钳位）。
+
+### <span class="c-class">Mask —— 每骨权重</span>
+
+#### <span class="c-func">n_joints() -> int</span> / <span class="c-func">weight(joint) -> float</span> / <span class="c-func">names() -> list[str]</span>
+
+### <span class="c-class">Layer —— 每帧组装的一层</span>
+
+#### <span class="c-func">Layer(pose, weight, mask=None, mode="override")</span>
+
+`fold` 的输入。`weight()` / `mode()` / `has_mask()` 可读回。
+
+### <span class="c-class">Transition —— 权重包络</span>
+
+过渡就是"把权重从 0 推到 1"，不碰姿态本身。
+
+#### <span class="c-func">Transition(duration, curve="smoothstep")</span>
+
+`curve` 取 `"linear"` / `"smoothstep"`。
+
+##### <span class="c-func">step(elapsed) -> float</span>
+
+时间 → 权重（0..1）。
+
+##### <span class="c-func">elapsed_for(weight) -> float</span>
+
+权重 → 时间（反解）。**打断/反向接续**用它，避免从 0 重来出现跳变：
+
+```python
+# 举枪途中改主意：从当前 0.37 的权重接着往回收
+state.set_elapsed(fade.elapsed_for(0.37))
+```
+
+##### <span class="c-func">advance(state, dt) -> float</span>
+
+推进 `TransitionState` 并给出权重（`state` 就是过渡进度，自带 `elapsed()`）。
+
+### <span class="c-class">MotionExtractor —— 根运动提取</span>
+
+#### <span class="c-func">MotionExtractor(root_joint=0)</span>
+
+##### <span class="c-func">extract(pose, dt) -> (Pose, MotionDelta)</span>
+
+返回的 Pose 根平移已清零（原地动画），`MotionDelta` 给
+`translation()` / `rotation()` / `velocity()`。切动画或瞬移后必须 `reset()`，
+否则第一帧会把整段位移当成增量。
+
+##### <span class="c-func">reset()</span>
+
+## <span class="c-class">SkeletonBuilder —— 用数据造骨架</span>
+
+上游 `ozz-animation-rs` 只有读侧（`Skeleton::from_archive`），没有 builder
+/writer，所以本 crate 在 `build.rs` 里按读侧格式反推了写出器：写出来的
+就是标准 `.ozz` 字节，`Skeleton.from_bytes` 认。
+
+#### <span class="c-func">SkeletonBuilder()</span>
+
+#### <span class="c-func">add_joint(name, parent, translation, rotation, scale)</span>
+
+`parent` 传 -1 为根，**父必须在子之前加**（顺序就是骨号）；
+`rotation` 是 `[x, y, z, w]` 单位四元数。
+
+#### <span class="c-func">add_bones(bones)</span>
+
+一次把 `mesh()["bones"]` 整批转成关节。
+
+#### <span class="c-func">count() -> int</span> / <span class="c-func">to_bytes() -> bytes</span>
+
+## <span class="c-class">AnimationBuilder —— 逐帧攒动画</span>
+
+#### <span class="c-func">AnimationBuilder(name="")</span>
+
+#### <span class="c-func">add_frame(time, locals)</span>
+
+一帧：`time` 是秒（首帧从 0 起），`locals` 是**全骨平铺的 10×骨数**
+个数。收 `render.Array`（f32）或 list。
+
+#### <span class="c-func">add_baked(baked)</span>
+
+一次把 `modelparse.bake()` 的返回整批加进来。
+
+#### <span class="c-func">count() -> int</span> / <span class="c-func">duration() -> float</span> / <span class="c-func">to_bytes() -> bytes</span>
+
+写出时会做两件"数据整理"，都不改变每一帧的姿态：
+
+- **时间点归一化**：ozz 的 `ratio`（0..1）直接与存档里的 timepoints 比大小，
+  所以存档 timepoints 必须是比例值；`add_frame()` 照旧收秒。
+- **四元数半球对齐**：ozz 的插值是 `nlerp`（纯 lerp + 归一，**没有最短路径
+  判断**）。同一根骨相邻两帧若四元数反号，插值会走长弧。写出时按骨逐帧
+  翻符号，保证 `dot ≥ 0`。
+
+## 两个目标场景
+
+**走路 ↔ 跑步（速度混合）**：两段 Clip 各一个 Sampler，共用一个时钟，
+`phase = t / clip.duration()` 各自取模——速度不同也不会跑飞：
+
+```python
+p_walk = s_walk.pose(s_walk.phase_at(t))
+p_run = s_run.pose(s_run.phase_at(t))
+pose = pygame_ozz.blend(p_walk, p_run, speed, rest)
+```
+
+**原地持枪 + 走路（上半身 mask）**：mask 按骨名建，持枪权重走 Transition：
+
+```python
+upper = skel.mask(["mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2",
+                   "mixamorig:Neck", "mixamorig:Head",
+                   "mixamorig:LeftArm", "mixamorig:RightArm"], 2)
+aim = fade.advance(fade_state, dt)          # 0.2 s smoothstep
+pose = pygame_ozz.fold([
+    pygame_ozz.Layer(p_walk, 1.0 - speed),
+    pygame_ozz.Layer(p_run, speed),
+    pygame_ozz.Layer(p_gun, aim, upper),
+], rest)
+```
+
+进混合前的三项归一化（三份 mixamo 素材都适用）：
+
+1. **根骨平移归零**：三份文件的根骨 `t` 不同（walking 0 / running 2.8），
+   混合前统一按 0 写回，否则会被加权成半截偏移；
+2. **按骨索引对齐**：骨名带 `mixamorig:` 前缀、根骨名每份不同
+   （`Armature` / `.001` / `.002`），只要骨序一致就共用**一个** Skeleton；
+3. **相位取模**：`t / duration` 交给 loop 的 Sampler 处理，不要自己 clamp
+   到 1（那会停在末帧）。
 
 ## 渲染集成
 
-`pygame.gfxdraw.draw_ozz_bones(f, player, scale=80.0, cx=0.0, cy=0.0,
-transform=None)` 直接绘制骨架骨骼线（父子关节连线 × 缩放 + 中心偏移
-+ 定位变换 kwarg——ozz 的 y 向上与引擎同构，零翻转；transform CPU 烘
-进线段坐标，None = 恒等）——蒙皮网格落地前的可视化形态：
+`pygame.gfxdraw.draw_ozz_bones(f, skel, pose, scale=80.0, cx=0.0, cy=0.0,
+transform=None)` 绘制骨架骨骼线；`draw_ozz_quads(f, skel, pose, ...)` 画骨段
+方盒。两者都是 `(skel, pose)` 两个句柄，**不持有任何播放状态**：
 
 ```python
-while True:
-    player.sample((pygame.time.get_ticks() % dur_ms) / dur_ms)
-    with screen.render() as f:
-        pygame.gfxdraw.draw_ozz_bones(f, player, scale=80.0, cx=0, cy=0)
-    await pygame.tasks.yield_now()
+pose = sampler.pose(sampler.phase_at(t))
+with screen.render() as f:
+    pygame.gfxdraw.draw_ozz_bones(f, skel, pose, scale=80.0)
 ```
 
-数据口 `joint_positions_xy()`（Array）/ `joint_bounds_xy()`（包围盒）/
-`joint_parents()`（拓扑）支持自投影与自绘；只要自动适配缩放就取包围盒，
-不用搬坐标。完整演示：自动适配 + 骨骼线/骨盒切换见
-`pygame-rs-dev/examples/pure_examples/animation/ozz/ozz.py`，最小绘制链见
-`pygame-rs-dev/examples/test_examples/ozz_render_demo.py`。
-
+完整演示：速度混合 + 上半身 mask 见
+`pygame-rs-dev/examples/pure_examples/animation/ozz/ozz_blend.py`；
+基础采样 + 自动适配见同目录 `ozz.py`。

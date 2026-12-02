@@ -102,13 +102,14 @@ use std::cell::Cell;
         }
     }
 
-    /// draw_ozz_quads(f, player, scale=1.0, cx=0.0, cy=0.0, size=14.0)：
+    /// draw_ozz_quads(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, size=14.0)：
     /// ozz 关节盒体动画渲染——每骨一个 quad（世界位 + x/y 基方向定向，
     /// 单次 draw_mesh 纯色路径 None 纹理批量上屏——67 关节 = 单 draw）。
     #[cfg(feature = "ozz")]
     #[derive(FromArgs)]
     struct OzzQuadsArgs {
-        player: PyRef<crate::rpy::pygame_ozz::pygame_ozz::PyOzzPlayer>,
+        skel: PyRef<crate::rpy::pygame_ozz::pygame_ozz::PySkeleton>,
+        pose: PyRef<crate::rpy::pygame_ozz::pygame_ozz::PyPose>,
         #[pyarg(any, optional)]
         scale: Option<ArgIntoFloat>,
         #[pyarg(any, optional)]
@@ -135,8 +136,16 @@ use std::cell::Cell;
             .map(|v| v.into_float() as f32)
             .unwrap_or(14.0)
             * 0.5;
-        let pos = args.player.inner.borrow().joint_positions_xy();
-        let parents = args.player.inner.borrow().joint_parents();
+        let pos = {
+            let p = args.pose.inner.borrow();
+            let flat = args
+                .skel
+                .inner
+                .joint_positions_xy(&p)
+                .map_err(|e| vm.new_value_error(e.to_string()))?;
+            flat.chunks_exact(2).map(|c| (c[0], c[1])).collect::<Vec<_>>()
+        };
+        let parents = args.skel.inner.joint_parents();
         // 盒体沿"父→关节"骨段方向定向（关节自身基向量随动画旋转剧烈，
         // 骨段方向才是可读的肢体朝向）；根关节画小方块。
         let mut positions: Vec<f32> = Vec::with_capacity(pos.len() * 8);
@@ -220,7 +229,8 @@ use std::cell::Cell;
     #[cfg(feature = "ozz")]
     #[derive(FromArgs)]
     struct OzzBonesArgs {
-        player: PyRef<crate::rpy::pygame_ozz::pygame_ozz::PyOzzPlayer>,
+        skel: PyRef<crate::rpy::pygame_ozz::pygame_ozz::PySkeleton>,
+        pose: PyRef<crate::rpy::pygame_ozz::pygame_ozz::PyPose>,
         #[pyarg(any, optional)]
         scale: Option<ArgIntoFloat>,
         #[pyarg(any, optional)]
@@ -235,13 +245,21 @@ use std::cell::Cell;
     #[cfg(feature = "ozz")]
     #[pyfunction]
     fn draw_ozz_bones(f: PyObjectRef, args: OzzBonesArgs, vm: &VirtualMachine) -> PyResult<()> {
-        let (player, scale, cx, cy) = (args.player, args.scale, args.cx, args.cy);
+        let (scale, cx, cy) = (args.scale, args.cx, args.cy);
         use starfish_pygame::render::BatchTopology;
         let s = scale.map(|v| v.into_float() as f32).unwrap_or(1.0);
         let ox = cx.map(|v| v.into_float() as f32).unwrap_or(0.0);
         let oy = cy.map(|v| v.into_float() as f32).unwrap_or(0.0);
-        let pos = player.inner.borrow().joint_positions_xy();
-        let parents = player.inner.borrow().joint_parents();
+        let pos = {
+            let p = args.pose.inner.borrow();
+            let flat = args
+                .skel
+                .inner
+                .joint_positions_xy(&p)
+                .map_err(|e| vm.new_value_error(e.to_string()))?;
+            flat.chunks_exact(2).map(|c| (c[0], c[1])).collect::<Vec<_>>()
+        };
+        let parents = args.skel.inner.joint_parents();
         fn draw_bones<T: starfish_pygame::render::DrawTarget + ?Sized>(
             t: &T,
             pos: &[(f32, f32)],

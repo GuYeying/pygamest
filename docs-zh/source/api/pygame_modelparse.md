@@ -386,7 +386,9 @@ sb.add_bones(me["bones"])
 baked = m.bake(0, 24.0)                       # 动画按 24 帧采样成每骨局部 TRS
 ab = pygame_ozz.AnimationBuilder(m.animations()[0]["name"])
 ab.add_baked(baked)
-player = pygame_ozz.player_from_bytes(sb.to_bytes(), ab.to_bytes())
+skel = pygame_ozz.Skeleton.from_bytes(sb.to_bytes())
+clip = pygame_ozz.Clip.from_bytes(ab.to_bytes(), skel, True)
+sampler = clip.sampler()
 
 # ② 顶点/索引直接喂（pos3 nrm3 uv2 col3 joints4 weights4）
 mesh = ac.mesh(LAYOUT, vertices_bytes=me["vertex_bytes"][0],
@@ -396,8 +398,8 @@ mesh = ac.mesh(LAYOUT, vertices_bytes=me["vertex_bytes"][0],
 ibm = skins[0]["inverse_bind_all"]
 
 # ④ 每帧：ozz 采样 → 上传骨世界矩阵；逆绑定与居中参数只在建组时算一次
-player.sample(t / player.duration())
-ac.write_buffer(bones_buf, player.model_matrices_padded(MAX_BONES))  # 补到固定长度
+pose = sampler.pose(sampler.phase_at(t))
+ac.write_buffer(bones_buf, skel.model_matrices_padded(pose, MAX_BONES))  # 补到固定长度
 ```
 
 居中 + 缩放直接用 `me["bounds"]`：`center` 平移到原点、

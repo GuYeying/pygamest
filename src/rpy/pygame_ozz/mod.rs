@@ -1,18 +1,11 @@
-//! pygame_ozz —— 3D 骨骼动画绑定（阶段 4；独立顶层 Python 模块
-//! ——pygame_spine 同范式：`import pygame_ozz` 直达）。
+//! pygame_ozz —— 3D 骨骼动画绑定（独立顶层 Python 模块：`import pygame_ozz`）。
 //!
-//! 上游 = ozz-animation-rs（MPL-2.0，ozz-animation 的 Rust 移植——
-//! 确定性采样 / 混合 / IK / 蒙皮 job 管线），经 pygame_ozz 兄弟 crate
-//! 的 Player 会话（采样→局部→模型矩阵三段 job 薄封装）。
+//! 对应 `pygame_ozz` crate v0.2 的句柄类型：`Skeleton` / `Clip` / `Sampler` /
+//! `Pose` / `Mask` / `Transition` / `Layer` / `MotionExtractor`，
+//! 混合入口只有 `blend`（两层）和 `fold`（N 层）。
 //!
-//! ⚠️ 工具链：上游使用 std::simd——**需 nightly rustc 构建**。feature
-//! `ozz` 门控（不在 default——stable 默认构建不含本模块，import 即
-//! AttributeError）；nightly 宿主构建激活
-//! （`cargo +nightly build --features ozz`）。
-//!
-//! 数据流：`demo_player()` / `Player(skeleton_bytes, animation_bytes)`
-//! → `sample(ratio)` → `model_matrices()`（每关节 16 f32 列主矩阵流
-//! ——引擎蒙皮 mesh draw 面落地后接 GPU；v1 数据出口）。
+//! ⚠️ 工具链：上游 ozz 使用 `std::simd`——**需 nightly rustc 构建**。
+//! feature `ozz` 门控（不在 default）。
 #![allow(unused_imports)]
 use rustpython_derive::{pymodule, pyclass, FromArgs};
 use rustpython_vm::{
@@ -30,203 +23,15 @@ pub mod pygame_ozz {
     };
     use rustpython_vm::builtins::{PyBytesRef, PyStrRef};
     use rustpython_vm::TryFromObject;
-    use ::pygame_ozz::build;
-    use std::cell::RefCell;
-
-    // 内层模块与 crate 同名——`::` 全路径别名（pygame_spine 同款）
-    use crate::rpy::pygame::render::render::{ArrayDtype, PyArray};
     use ::pygame_ozz as ozz;
+    use std::cell::RefCell;
+    use std::sync::Arc;
 
-    /// OzzPlayer（采样→模型矩阵会话——sample 就地缓存，model_matrices
-    /// 读缓存；nightly 构建专属）。
-    #[derive(PyPayload)]
-    #[pyattr]
-    #[pyclass(module = "pygame_ozz", name = "OzzPlayer", unhashable = true)]
-    pub(crate) struct PyOzzPlayer {
-        pub(crate) inner: RefCell<ozz::Player>,
-    }
+    use crate::rpy::pygame::render::render::{ArrayDtype, PyArray};
 
-    impl std::fmt::Debug for PyOzzPlayer {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str(&format!(
-                "OzzPlayer(<{} joints>)",
-                self.inner.borrow().num_joints()
-            ))
-        }
-    }
-
-    /// 构造收参（双 .ozz 路径——skeleton.ozz + animation.ozz；路径进
-    /// 对象出，io 在绑定层闭环——Python 零搬运）。
-    #[derive(FromArgs)]
-    pub(crate) struct PlayerArgs {
-        /// skeleton.ozz 路径
-        skeleton_path: String,
-        /// animation.ozz 路径
-        animation_path: String,
-    }
-
-    impl Constructor for PyOzzPlayer {
-        type Args = PlayerArgs;
-
-        fn py_new(
-            _cls: &Py<PyType>,
-            args: Self::Args,
-            vm: &VirtualMachine,
-        ) -> PyResult<Self> {
-            let skel_bytes = starfish_pygame::sfx::read_block(&args.skeleton_path).map_err(|e| format!("io: {e}"))
-                .map_err(|e| vm.new_value_error(format!("skeleton.ozz 读取失败: {e}")))?;
-            let anim_bytes = starfish_pygame::sfx::read_block(&args.animation_path).map_err(|e| format!("io: {e}"))
-                .map_err(|e| vm.new_value_error(format!("animation.ozz 读取失败: {e}")))?;
-            match ozz::Player::new(&skel_bytes, &anim_bytes) {
-                Ok(p) => Ok(Self {
-                    inner: RefCell::new(p),
-                }),
-                Err(e) => Err(vm.new_value_error(format!("ozz 资产加载失败: {e:?}"))),
-            }
-        }
-    }
-
-    #[pyclass(with(Constructor))]
-    impl PyOzzPlayer {
-        /// num_joints() -> int：关节数。
-        #[pymethod]
-        fn num_joints(&self) -> usize {
-            self.inner.borrow().num_joints()
-        }
-
-        /// joint_names() -> list[str]：关节名表（骨序）。
-        #[pymethod]
-        fn joint_names(&self, vm: &VirtualMachine) -> PyObjectRef {
-            let items: Vec<PyObjectRef> = self
-                .inner
-                .borrow()
-                .joint_names()
-                .into_iter()
-                .map(|s| vm.ctx.new_str(s).into())
-                .collect();
-            PyObjectRef::from(vm.ctx.new_list(items))
-        }
-
-        /// duration() -> float：动画时长（秒）。
-        #[pymethod]
-        fn duration(&self) -> f32 {
-            self.inner.borrow().duration()
-        }
-
-        /// sample(ratio)：采样（0..1 归一动画时间）→ 模型矩阵重建。
-        #[pymethod]
-        fn sample(&self, ratio: ArgIntoFloat, vm: &VirtualMachine) -> PyResult<()> {
-            self.inner
-                .borrow_mut()
-                .sample(ratio.into_float() as f32)
-                .map_err(|e| vm.new_value_error(format!("采样失败: {e:?}")))
-        }
-
-        /// model_matrices() -> Array[f32]：模型矩阵流（每关节 16 f32
-        /// 列主——蒙皮 mesh draw 面的消费形态；v1 数据出口）。骨数定长
-        /// 的那一份用 model_matrices_padded()。
-        #[pymethod]
-        fn model_matrices(&self, vm: &VirtualMachine) -> PyObjectRef {
-            let vals = self.inner.borrow().model_matrices();
-            PyArray::from_f32(vm, &vals)
-        }
-
-        /// model_matrices_padded(max_bones) -> Array[f32]：定长版——
-        /// 同 model_matrices，但补齐到 max_bones 个（空槽是单位阵）。
-        /// shader 的骨骼数组是定长的，这里一次给够，调用方不用再拼；
-        /// 骨数超过 max_bones 报错（截断 = 静默错画面）。
-        #[pymethod]
-        fn model_matrices_padded(
-            &self,
-            max_bones: PyObjectRef,
-            vm: &VirtualMachine,
-        ) -> PyResult<PyObjectRef> {
-            use rustpython_vm::TryFromObject;
-            let max = usize::try_from_object(vm, max_bones)
-                .map_err(|_| vm.new_type_error("max_bones 要整数"))?;
-            let vals = self
-                .inner
-                .borrow()
-                .model_matrices_padded(max)
-                .map_err(|e| vm.new_value_error(e))?;
-            Ok(PyArray::from_f32(vm, &vals))
-        }
-
-        /// joint_positions_xy() -> Array[f32]：关节世界位（**平铺 x,y**，
-        /// 2×关节数 个数；上一次 sample 的缓存）——自绘/投影的消费形态。
-        /// 只算包围盒请用 joint_bounds_xy()，别把坐标搬出来再求 min/max。
-        #[pymethod]
-        fn joint_positions_xy(&self, vm: &VirtualMachine) -> PyObjectRef {
-            let pos = self.inner.borrow().joint_positions_xy();
-            let mut flat: Vec<f32> = Vec::with_capacity(pos.len() * 2);
-            for (x, y) in pos {
-                flat.push(x);
-                flat.push(y);
-            }
-            PyArray::from_f32(vm, &flat)
-        }
-
-        /// joint_bounds_xy() -> tuple[float, float, float, float] | None：
-        /// 关节 xy 包围盒 (minx, miny, maxx, maxy)——自适应缩放的调用方
-        /// 只要这 4 个数。未 sample 时各骨都在原点，给 (0,0,0,0)，
-        /// 所以请在 sample() 之后取。
-        #[pymethod]
-        fn joint_bounds_xy(&self, vm: &VirtualMachine) -> PyObjectRef {
-            match self.inner.borrow().joint_bounds_xy() {
-                Some((x0, y0, x1, y1)) => vm
-                    .new_tuple((x0 as f64, y0 as f64, x1 as f64, y1 as f64))
-                    .into(),
-                None => vm.ctx.none(),
-            }
-        }
-
-        /// joint_parents() -> list[int]：父关节索引表（骨序；根 = -1）。
-        #[pymethod]
-        fn joint_parents(&self, vm: &VirtualMachine) -> PyObjectRef {
-            let items: Vec<PyObjectRef> = self
-                .inner
-                .borrow()
-                .joint_parents()
-                .into_iter()
-                .map(|p| vm.ctx.new_int(p as i64).into())
-                .collect();
-            PyObjectRef::from(vm.ctx.new_list(items))
-        }
-    }
-
-    /// demo_player() -> OzzPlayer：playback 测试资产直构（零资产测试
-    /// 链——绑定/测试即装即跑）。
-    #[pyfunction]
-    fn demo_player(vm: &VirtualMachine) -> PyResult<PyRef<PyOzzPlayer>> {
-        match ozz::Player::new(ozz::demo_skeleton_bytes(), ozz::demo_animation_bytes()) {
-            Ok(p) => Ok(PyOzzPlayer {
-                inner: RefCell::new(p),
-            }
-            .into_ref(&vm.ctx)),
-            Err(e) => Err(vm.new_value_error(format!("ozz demo 资产加载失败: {e:?}"))),
-        }
-    }
-
-    /// player_from_bytes(skeleton_bytes, animation_bytes) -> OzzPlayer：
-    /// 内存字节直构——配合 SkeletonBuilder / AnimationBuilder，把任意
-    /// 来源（glTF 的 rig、DCC 导出的骨架）烘成 ozz 资产后当场跑。
-    #[pyfunction]
-    fn player_from_bytes(
-        skeleton_bytes: PyBytesRef,
-        animation_bytes: PyBytesRef,
-        vm: &VirtualMachine,
-    ) -> PyResult<PyRef<PyOzzPlayer>> {
-        match ozz::Player::new(skeleton_bytes.as_bytes(), animation_bytes.as_bytes()) {
-            Ok(p) => Ok(PyOzzPlayer {
-                inner: RefCell::new(p),
-            }
-            .into_ref(&vm.ctx)),
-            Err(e) => Err(vm.new_value_error(format!("ozz 资产加载失败: {e:?}"))),
-        }
-    }
+    // ---------- 小工具 ----------
 
     fn floats(obj: PyObjectRef, vm: &VirtualMachine) -> PyResult<Vec<f32>> {
-        // Array 直读（bake() 的 times/locals 就是 Array，不逐元素进 py 堆）
         if let Some(a) = obj.downcast_ref::<PyArray>() {
             if !matches!(a.dtype, ArrayDtype::F32) {
                 return Err(vm.new_type_error(format!(
@@ -240,6 +45,899 @@ pub mod pygame_ozz {
             vm.extract_elements_with(&obj, |o| f64::try_from_object(vm, o.to_owned()))?;
         Ok(v.into_iter().map(|x| x as f32).collect())
     }
+
+    fn opt_usize(obj: &Option<PyObjectRef>, default: usize, vm: &VirtualMachine) -> PyResult<usize> {
+        match obj {
+            None => Ok(default),
+            Some(o) if vm.is_none(o) => Ok(default),
+            Some(o) => usize::try_from_object(vm, o.to_owned()),
+        }
+    }
+
+    fn opt_str(obj: &Option<PyObjectRef>, default: &str, vm: &VirtualMachine) -> PyResult<String> {
+        match obj {
+            None => Ok(default.to_owned()),
+            Some(o) if vm.is_none(o) => Ok(default.to_owned()),
+            Some(o) => o
+                .clone()
+                .str(vm)
+                .map(|s| s.to_string())
+                .map_err(|_| vm.new_type_error("要字符串")),
+        }
+    }
+
+    fn parse_mode(s: &str, vm: &VirtualMachine) -> PyResult<ozz::BlendMode> {
+        match s {
+            "override" => Ok(ozz::BlendMode::Override),
+            "additive" => Ok(ozz::BlendMode::Additive),
+            other => Err(vm.new_value_error(format!(
+                "mode 只能是 \"override\" / \"additive\"，收到 {other:?}"
+            ))),
+        }
+    }
+
+    fn arg_err(vm: &VirtualMachine, e: ozz::Error) -> rustpython_vm::builtins::PyBaseExceptionRef {
+        let msg = e.to_string();
+        match e {
+            ozz::Error::BoneNotFound(_)
+            | ozz::Error::Empty
+            | ozz::Error::JointOutOfRange { .. }
+            | ozz::Error::InvalidLocals { .. }
+            | ozz::Error::MaxBonesExceeded { .. }
+            | ozz::Error::JointCountMismatch { .. }
+            | ozz::Error::SkeletonMismatch { .. }
+            | ozz::Error::OutBufferMismatch => vm.new_value_error(msg),
+            ozz::Error::Ozz(_) => vm.new_runtime_error(msg),
+        }
+    }
+
+    // ---------- Pose ----------
+
+    /// Pose —— 一帧局部 TRS 快照（不带骨架，只记骨数 + 骨架指纹）。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "Pose", unhashable = true)]
+    pub(crate) struct PyPose {
+        pub(crate) inner: RefCell<ozz::Pose>,
+    }
+
+    impl std::fmt::Debug for PyPose {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let p = self.inner.borrow();
+            write!(f, "Pose(<{} joints>)", p.n_joints())
+        }
+    }
+
+    #[pyclass]
+    impl PyPose {
+        /// n_joints() -> int
+        #[pymethod]
+        fn n_joints(&self) -> usize {
+            self.inner.borrow().n_joints()
+        }
+
+        /// skel_id() -> int：骨架指纹
+        #[pymethod]
+        fn skel_id(&self) -> u64 {
+            self.inner.borrow().skel_id()
+        }
+
+        /// joint(i) -> tuple[float x10]：t3 r4 s3
+        #[pymethod]
+        fn joint(&self, i: usize, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let trs = self
+                .inner
+                .borrow()
+                .joint(i)
+                .map_err(|e| arg_err(vm, e))?;
+            let a = trs.to_array();
+            let items: Vec<PyObjectRef> = a.iter().map(|v| vm.ctx.new_float(*v as f64).into()).collect();
+            Ok(vm.ctx.new_tuple(items).into())
+        }
+
+        /// set_joint(i, values)：values 是 10 个数（t3 r4 s3）
+        #[pymethod]
+        fn set_joint(&self, i: usize, values: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
+            let v = floats(values, vm)?;
+            if v.len() != 10 {
+                return Err(vm.new_value_error(format!("set_joint 要 10 个数，收到 {}", v.len())));
+            }
+            self.inner
+                .borrow_mut()
+                .set_joint(i, ozz::JointTrs::from_slice(&v))
+                .map_err(|e| arg_err(vm, e))
+        }
+
+        /// to_locals() -> Array[f32]：AoS，每骨 10 个数
+        #[pymethod]
+        fn to_locals(&self, vm: &VirtualMachine) -> PyObjectRef {
+            PyArray::from_f32(vm, &self.inner.borrow().to_locals())
+        }
+
+        /// copy_from(other)：整份覆写
+        #[pymethod]
+        fn copy_from(&self, other: PyRef<PyPose>, vm: &VirtualMachine) -> PyResult<()> {
+            let src = other.inner.borrow();
+            self.inner.borrow_mut().copy_from(&src).map_err(|e| arg_err(vm, e))
+        }
+    }
+
+    // ---------- Skeleton ----------
+
+    /// Skeleton —— 骨架锚点。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "Skeleton", unhashable = true)]
+    pub(crate) struct PySkeleton {
+        pub(crate) inner: Arc<ozz::Skeleton>,
+    }
+
+    impl std::fmt::Debug for PySkeleton {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "Skeleton(<{} joints>)", self.inner.num_joints())
+        }
+    }
+
+    #[derive(FromArgs)]
+    pub(crate) struct MaskArgs {
+        names: PyObjectRef,
+        #[pyarg(any, optional)]
+        feather: Option<PyObjectRef>,
+    }
+
+    #[pyclass]
+    impl PySkeleton {
+        /// from_bytes(bytes) -> Skeleton：ozz skeleton archive
+        #[pystaticmethod]
+        fn from_bytes(bytes: PyBytesRef, vm: &VirtualMachine) -> PyResult<PyRef<Self>> {
+            match ozz::Skeleton::from_bytes(bytes.as_bytes()) {
+                Ok(s) => Ok(PySkeleton { inner: Arc::new(s) }.into_ref(&vm.ctx)),
+                Err(e) => Err(arg_err(vm, e)),
+            }
+        }
+
+        /// from_bones(bones) -> Skeleton：modelparse 的 mesh()["bones"]
+        #[pystaticmethod]
+        fn from_bones(bones: PyObjectRef, vm: &VirtualMachine) -> PyResult<PyRef<Self>> {
+            let joints = bone_joints(bones, vm)?;
+            match ozz::Skeleton::from_bones(&joints) {
+                Ok(s) => Ok(PySkeleton { inner: Arc::new(s) }.into_ref(&vm.ctx)),
+                Err(e) => Err(arg_err(vm, e)),
+            }
+        }
+
+        #[pymethod]
+        fn num_joints(&self) -> usize {
+            self.inner.num_joints()
+        }
+
+        /// id() -> int：骨架指纹（骨名序列 + 父索引）
+        #[pymethod]
+        fn id(&self) -> u64 {
+            self.inner.id()
+        }
+
+        #[pymethod]
+        fn joint_names(&self, vm: &VirtualMachine) -> PyObjectRef {
+            let items: Vec<PyObjectRef> = self
+                .inner
+                .joint_names()
+                .iter()
+                .map(|s| vm.ctx.new_str(s.clone()).into())
+                .collect();
+            vm.ctx.new_list(items).into()
+        }
+
+        #[pymethod]
+        fn joint_parents(&self, vm: &VirtualMachine) -> PyObjectRef {
+            let items: Vec<PyObjectRef> = self
+                .inner
+                .joint_parents()
+                .iter()
+                .map(|p| vm.ctx.new_int(*p as i64).into())
+                .collect();
+            vm.ctx.new_list(items).into()
+        }
+
+        /// joint_index(name) -> int | None
+        #[pymethod]
+        fn joint_index(&self, name: PyStrRef, vm: &VirtualMachine) -> PyObjectRef {
+            let s = name.to_str().unwrap_or("");
+            match self.inner.joint_index(s) {
+                Some(i) => vm.ctx.new_int(i as i64).into(),
+                None => vm.ctx.none(),
+            }
+        }
+
+        /// rest_pose() -> Pose
+        #[pymethod]
+        fn rest_pose(&self, vm: &VirtualMachine) -> PyRef<PyPose> {
+            PyPose {
+                inner: RefCell::new(self.inner.rest_pose()),
+            }
+            .into_ref(&vm.ctx)
+        }
+
+        /// check(pose)：骨数 / 骨架指纹不符直接抛 ValueError
+        #[pymethod]
+        fn check(&self, pose: PyRef<PyPose>, vm: &VirtualMachine) -> PyResult<()> {
+            self.inner.check(&pose.inner.borrow()).map_err(|e| arg_err(vm, e))
+        }
+
+        /// mask(names, feather=1) -> Mask
+        #[pymethod]
+        fn mask(&self, args: MaskArgs, vm: &VirtualMachine) -> PyResult<PyRef<PyMask>> {
+            let names: Vec<String> =
+                vm.extract_elements_with(&args.names, |o| Ok(o.str(vm)?.to_string()))?;
+            let feather = opt_usize(&args.feather, 1, vm)? as u32;
+            let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+            match self.inner.mask(&refs, feather) {
+                Ok(m) => Ok(PyMask { inner: Arc::new(m) }.into_ref(&vm.ctx)),
+                Err(e) => Err(arg_err(vm, e)),
+            }
+        }
+
+        /// model_matrices(pose) -> Array[f32]：每骨 16 f32 列主序
+        #[pymethod]
+        fn model_matrices(&self, pose: PyRef<PyPose>, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let vals = self
+                .inner
+                .model_matrices(&pose.inner.borrow())
+                .map_err(|e| arg_err(vm, e))?;
+            Ok(PyArray::from_f32(vm, &vals))
+        }
+
+        /// model_matrices_padded(pose, max_bones) -> Array[f32]
+        #[pymethod]
+        fn model_matrices_padded(
+            &self,
+            pose: PyRef<PyPose>,
+            max_bones: usize,
+            vm: &VirtualMachine,
+        ) -> PyResult<PyObjectRef> {
+            let vals = self
+                .inner
+                .model_matrices_padded(&pose.inner.borrow(), max_bones)
+                .map_err(|e| arg_err(vm, e))?;
+            Ok(PyArray::from_f32(vm, &vals))
+        }
+
+        /// joint_positions_xy(pose) -> Array[f32]：平铺 x, y
+        #[pymethod]
+        fn joint_positions_xy(&self, pose: PyRef<PyPose>, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let vals = self
+                .inner
+                .joint_positions_xy(&pose.inner.borrow())
+                .map_err(|e| arg_err(vm, e))?;
+            Ok(PyArray::from_f32(vm, &vals))
+        }
+
+        /// joint_bounds_xy(pose) -> (minx, miny, maxx, maxy)
+        #[pymethod]
+        fn joint_bounds_xy(&self, pose: PyRef<PyPose>, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let (x0, y0, x1, y1) = self
+                .inner
+                .joint_bounds_xy(&pose.inner.borrow())
+                .map_err(|e| arg_err(vm, e))?;
+            Ok(vm
+                .new_tuple((x0 as f64, y0 as f64, x1 as f64, y1 as f64))
+                .into())
+        }
+
+        /// joint_basis_2d(pose) -> Array[f32]：每骨 6 个数（位 x,y + x/y 基方向）
+        #[pymethod]
+        fn joint_basis_2d(&self, pose: PyRef<PyPose>, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
+            let vals = self
+                .inner
+                .joint_basis_2d(&pose.inner.borrow())
+                .map_err(|e| arg_err(vm, e))?;
+            Ok(PyArray::from_f32(vm, &vals))
+        }
+    }
+
+    // ---------- Mask ----------
+
+    /// Mask —— 每骨空间权重。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "Mask", unhashable = true)]
+    pub(crate) struct PyMask {
+        pub(crate) inner: Arc<ozz::Mask>,
+    }
+
+    impl std::fmt::Debug for PyMask {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "Mask(<{} joints>)", self.inner.n_joints())
+        }
+    }
+
+    #[pyclass]
+    impl PyMask {
+        #[pymethod]
+        fn n_joints(&self) -> usize {
+            self.inner.n_joints()
+        }
+
+        #[pymethod]
+        fn weight(&self, joint: usize) -> f32 {
+            self.inner.weight(joint)
+        }
+
+        #[pymethod]
+        fn names(&self, vm: &VirtualMachine) -> PyObjectRef {
+            let items: Vec<PyObjectRef> = self
+                .inner
+                .names()
+                .iter()
+                .map(|s| vm.ctx.new_str(s.clone()).into())
+                .collect();
+            vm.ctx.new_list(items).into()
+        }
+    }
+
+    // ---------- Clip / Sampler ----------
+
+    /// Clip —— 关键帧资产（可设 loop）。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "Clip", unhashable = true)]
+    pub(crate) struct PyClip {
+        pub(crate) inner: RefCell<ozz::Clip>,
+    }
+
+    impl std::fmt::Debug for PyClip {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let c = self.inner.borrow();
+            write!(f, "Clip(<{:.3}s, loop={}>)", c.duration(), c.is_loop())
+        }
+    }
+
+    #[derive(FromArgs)]
+    pub(crate) struct ClipFromBytesArgs {
+        bytes: PyBytesRef,
+        skel: PyRef<PySkeleton>,
+        #[pyarg(any, optional)]
+        r#loop: Option<PyObjectRef>,
+    }
+
+    #[derive(FromArgs)]
+    pub(crate) struct ClipFromBakedArgs {
+        skel: PyRef<PySkeleton>,
+        baked: PyObjectRef,
+        #[pyarg(any, optional)]
+        r#loop: Option<PyObjectRef>,
+        #[pyarg(any, optional)]
+        name: Option<PyObjectRef>,
+    }
+
+    #[pyclass]
+    impl PyClip {
+        /// from_bytes(bytes, skel, loop=True) -> Clip
+        #[pystaticmethod]
+        fn from_bytes(args: ClipFromBytesArgs, vm: &VirtualMachine) -> PyResult<PyRef<Self>> {
+            let looped = match &args.r#loop {
+                None => true,
+                Some(o) => !vm.is_none(o) && o.clone().is_true(vm)?,
+            };
+            match ozz::Clip::from_bytes(args.bytes.as_bytes(), &args.skel.inner, looped) {
+                Ok(c) => Ok(PyClip {
+                    inner: RefCell::new(c),
+                }
+                .into_ref(&vm.ctx)),
+                Err(e) => Err(arg_err(vm, e)),
+            }
+        }
+
+        /// from_baked(skel, baked, loop=True) -> Clip：baked 是 modelparse bake() 的返回
+        #[pystaticmethod]
+        fn from_baked(args: ClipFromBakedArgs, vm: &VirtualMachine) -> PyResult<PyRef<Self>> {
+            let looped = match &args.r#loop {
+                None => true,
+                Some(o) => !vm.is_none(o) && o.clone().is_true(vm)?,
+            };
+            let name = opt_str(&args.name, "", vm)?;
+            let times = floats(
+                args.baked
+                    .get_item("times", vm)
+                    .map_err(|_| vm.new_value_error("baked 缺 'times'（要 bake() 的返回）"))?,
+                vm,
+            )?;
+            let locals = floats(
+                args.baked
+                    .get_item("locals", vm)
+                    .map_err(|_| vm.new_value_error("baked 缺 'locals'（要 bake() 的返回）"))?,
+                vm,
+            )?;
+            match ozz::Clip::from_samples(&args.skel.inner, &name, &times, &locals, looped) {
+                Ok(c) => Ok(PyClip {
+                    inner: RefCell::new(c),
+                }
+                .into_ref(&vm.ctx)),
+                Err(e) => Err(arg_err(vm, e)),
+            }
+        }
+
+        #[pymethod]
+        fn duration(&self) -> f32 {
+            self.inner.borrow().duration()
+        }
+
+        #[pymethod]
+        fn num_tracks(&self) -> usize {
+            self.inner.borrow().num_tracks()
+        }
+
+        #[pymethod]
+        fn is_loop(&self) -> bool {
+            self.inner.borrow().is_loop()
+        }
+
+        #[pymethod]
+        fn set_loop(&self, on: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
+            self.inner.borrow_mut().set_loop(on.is_true(vm)?);
+            Ok(())
+        }
+
+        /// sampler() -> Sampler：开一个播放实例
+        #[pymethod]
+        fn sampler(&self, vm: &VirtualMachine) -> PyRef<PySampler> {
+            PySampler {
+                inner: RefCell::new(self.inner.borrow().sampler()),
+            }
+            .into_ref(&vm.ctx)
+        }
+    }
+
+    /// Sampler —— 采样开关（phase → Pose）。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "Sampler", unhashable = true)]
+    pub(crate) struct PySampler {
+        pub(crate) inner: RefCell<ozz::Sampler>,
+    }
+
+    impl std::fmt::Debug for PySampler {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "Sampler(<{} joints>)", self.inner.borrow().num_joints())
+        }
+    }
+
+    #[pyclass]
+    impl PySampler {
+        /// pose(phase) -> Pose：loop 时自动取模
+        #[pymethod]
+        fn pose(&self, phase: ArgIntoFloat, vm: &VirtualMachine) -> PyResult<PyRef<PyPose>> {
+            let p = self
+                .inner
+                .borrow_mut()
+                .pose(phase.into_float() as f32)
+                .map_err(|e| arg_err(vm, e))?;
+            Ok(PyPose {
+                inner: RefCell::new(p),
+            }
+            .into_ref(&vm.ctx))
+        }
+
+        #[pymethod]
+        fn duration(&self) -> f32 {
+            self.inner.borrow().duration()
+        }
+
+        #[pymethod]
+        fn is_loop(&self) -> bool {
+            self.inner.borrow().is_loop()
+        }
+
+        #[pymethod]
+        fn set_loop(&self, on: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
+            self.inner.borrow_mut().set_loop(on.is_true(vm)?);
+            Ok(())
+        }
+
+        /// phase_at(seconds) -> float
+        #[pymethod]
+        fn phase_at(&self, seconds: ArgIntoFloat) -> f32 {
+            self.inner.borrow().phase_at(seconds.into_float() as f32)
+        }
+    }
+
+    // ---------- Layer / blend / fold ----------
+
+    /// Layer —— 每帧组装的一层。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "Layer", unhashable = true)]
+    pub(crate) struct PyLayer {
+        pub(crate) pose: PyRef<PyPose>,
+        pub(crate) weight: f32,
+        pub(crate) mask: Option<PyRef<PyMask>>,
+        pub(crate) mode: ozz::BlendMode,
+    }
+
+    impl std::fmt::Debug for PyLayer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "Layer(<w={:.3}>)", self.weight)
+        }
+    }
+
+    impl Constructor for PyLayer {
+        type Args = LayerArgs;
+        fn py_new(_cls: &Py<PyType>, args: Self::Args, vm: &VirtualMachine) -> PyResult<Self> {
+            let mode_s = opt_str(&args.mode, "override", vm)?;
+            let mode = parse_mode(&mode_s, vm)?;
+            let mask = match &args.mask {
+                None => None,
+                Some(o) if vm.is_none(o) => None,
+                Some(o) => Some(
+                    o.clone()
+                        .downcast::<PyMask>()
+                        .map_err(|_| vm.new_type_error("mask 要 Mask"))?,
+                ),
+            };
+            Ok(PyLayer {
+                pose: args.pose,
+                weight: args.weight.into_float() as f32,
+                mask,
+                mode,
+            })
+        }
+    }
+
+    #[pyclass(with(Constructor))]
+    impl PyLayer {
+        #[pymethod]
+        fn weight(&self) -> f32 {
+            self.weight
+        }
+
+        #[pymethod]
+        fn mode(&self, vm: &VirtualMachine) -> PyObjectRef {
+            let s = match self.mode {
+                ozz::BlendMode::Override => "override",
+                ozz::BlendMode::Additive => "additive",
+            };
+            vm.ctx.new_str(s).into()
+        }
+
+        #[pymethod]
+        fn has_mask(&self) -> bool {
+            self.mask.is_some()
+        }
+    }
+
+    #[derive(FromArgs)]
+    pub(crate) struct LayerArgs {
+        pose: PyRef<PyPose>,
+        weight: ArgIntoFloat,
+        #[pyarg(any, optional)]
+        mask: Option<PyObjectRef>,
+        #[pyarg(any, optional)]
+        mode: Option<PyObjectRef>,
+    }
+
+    #[derive(FromArgs)]
+    struct BlendArgs {
+        base: PyRef<PyPose>,
+        pose: PyRef<PyPose>,
+        w: ArgIntoFloat,
+        rest: PyRef<PyPose>,
+        #[pyarg(any, optional)]
+        mask: Option<PyObjectRef>,
+        #[pyarg(any, optional)]
+        mode: Option<PyObjectRef>,
+        #[pyarg(any, optional)]
+        out: Option<PyObjectRef>,
+    }
+
+    /// blend(base, pose, w, rest, mask=None, mode="override", out=None) -> Pose
+    #[pyfunction]
+    fn blend(args: BlendArgs, vm: &VirtualMachine) -> PyResult<PyRef<PyPose>> {
+        let mode_s = opt_str(&args.mode, "override", vm)?;
+        let mode = parse_mode(&mode_s, vm)?;
+        let mask = match &args.mask {
+            None => None,
+            Some(o) if vm.is_none(o) => None,
+            Some(o) => Some(
+                o.clone()
+                    .downcast::<PyMask>()
+                    .map_err(|_| vm.new_type_error("mask 要 Mask"))?,
+            ),
+        };
+        let result = {
+            let base = args.base.inner.borrow();
+            let pose = args.pose.inner.borrow();
+            let rest = args.rest.inner.borrow();
+            ozz::blend(&base, &pose, args.w.into_float() as f32, &rest, mask.as_deref().map(|m| &*m.inner), mode)
+                .map_err(|e| arg_err(vm, e))?
+        };
+        Ok(store_pose(result, args.out, vm)?)
+    }
+
+    #[derive(FromArgs)]
+    struct FoldArgs {
+        layers: PyObjectRef,
+        rest: PyRef<PyPose>,
+        #[pyarg(any, optional)]
+        out: Option<PyObjectRef>,
+    }
+
+    /// fold(layers, rest, out=None) -> Pose
+    #[pyfunction]
+    fn fold(args: FoldArgs, vm: &VirtualMachine) -> PyResult<PyRef<PyPose>> {
+        let items: Vec<PyObjectRef> =
+            vm.extract_elements_with(&args.layers, |o| Ok(o.to_owned()))?;
+        let mut layer_objs: Vec<PyRef<PyLayer>> = Vec::with_capacity(items.len());
+        for (i, o) in items.into_iter().enumerate() {
+            layer_objs.push(
+                o.downcast::<PyLayer>()
+                    .map_err(|_| vm.new_type_error(format!("layers[{i}] 要 Layer")))?,
+            );
+        }
+        let pose_refs: Vec<PyRef<PyPose>> = layer_objs.iter().map(|l| l.pose.clone()).collect();
+        let mask_arcs: Vec<Option<Arc<ozz::Mask>>> = layer_objs
+            .iter()
+            .map(|l| l.mask.as_ref().map(|m| m.inner.clone()))
+            .collect();
+
+        let result = {
+            let rest = args.rest.inner.borrow();
+            let guards: Vec<std::cell::Ref<'_, ozz::Pose>> =
+                pose_refs.iter().map(|p| p.inner.borrow()).collect();
+            let mut layers: Vec<ozz::Layer<'_>> = Vec::with_capacity(layer_objs.len());
+            for (i, l) in layer_objs.iter().enumerate() {
+                layers.push(ozz::Layer {
+                    pose: &guards[i],
+                    weight: l.weight,
+                    mask: mask_arcs[i].as_deref(),
+                    mode: l.mode,
+                });
+            }
+            ozz::fold(&layers, &rest).map_err(|e| arg_err(vm, e))?
+        };
+        Ok(store_pose(result, args.out, vm)?)
+    }
+
+    fn store_pose(
+        result: ozz::Pose,
+        out: Option<PyObjectRef>,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyRef<PyPose>> {
+        match out {
+            None => Ok(PyPose {
+                inner: RefCell::new(result),
+            }
+            .into_ref(&vm.ctx)),
+            Some(o) if vm.is_none(&o) => Ok(PyPose {
+                inner: RefCell::new(result),
+            }
+            .into_ref(&vm.ctx)),
+            Some(o) => {
+                let target = o
+                    .downcast::<PyPose>()
+                    .map_err(|_| vm.new_type_error("out 要 Pose"))?;
+                target.inner.borrow_mut().copy_from(&result).map_err(|e| arg_err(vm, e))?;
+                Ok(target)
+            }
+        }
+    }
+
+    // ---------- Transition ----------
+
+    /// TransitionState —— 过渡进度（每次过渡新建）。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "TransitionState", unhashable = true)]
+    pub(crate) struct PyTransitionState {
+        pub(crate) elapsed: RefCell<f32>,
+    }
+
+    impl std::fmt::Debug for PyTransitionState {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "TransitionState(<{:.3}s>)", self.elapsed.borrow())
+        }
+    }
+
+    impl Constructor for PyTransitionState {
+        type Args = ();
+        fn py_new(_cls: &Py<PyType>, _args: (), _vm: &VirtualMachine) -> PyResult<Self> {
+            Ok(PyTransitionState {
+                elapsed: RefCell::new(0.0),
+            })
+        }
+    }
+
+    #[pyclass(with(Constructor))]
+    impl PyTransitionState {
+        #[pymethod]
+        fn elapsed(&self) -> f32 {
+            *self.elapsed.borrow()
+        }
+
+        #[pymethod]
+        fn set_elapsed(&self, v: ArgIntoFloat) {
+            *self.elapsed.borrow_mut() = v.into_float() as f32;
+        }
+    }
+
+    /// Transition —— 权重包络计算器。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "Transition", unhashable = true)]
+    pub(crate) struct PyTransition {
+        pub(crate) inner: ozz::Transition,
+    }
+
+    impl std::fmt::Debug for PyTransition {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "Transition(<{:.3}s>)", self.inner.duration())
+        }
+    }
+
+    impl Constructor for PyTransition {
+        type Args = TransitionArgs;
+        fn py_new(_cls: &Py<PyType>, args: Self::Args, vm: &VirtualMachine) -> PyResult<Self> {
+            let curve = match opt_str(&args.curve, "smoothstep", vm)?.as_str() {
+                "linear" => ozz::Curve::Linear,
+                "smoothstep" => ozz::Curve::Smoothstep,
+                other => {
+                    return Err(vm.new_value_error(format!(
+                        "curve 只能是 \"linear\" / \"smoothstep\"，收到 {other:?}"
+                    )))
+                }
+            };
+            Ok(PyTransition {
+                inner: ozz::Transition::new(args.duration.into_float() as f32, curve),
+            })
+        }
+    }
+
+    #[derive(FromArgs)]
+    pub(crate) struct TransitionArgs {
+        duration: ArgIntoFloat,
+        #[pyarg(any, optional)]
+        curve: Option<PyObjectRef>,
+    }
+
+    #[pyclass(with(Constructor))]
+    impl PyTransition {
+        #[pymethod]
+        fn duration(&self) -> f32 {
+            self.inner.duration()
+        }
+
+        /// step(elapsed) -> float
+        #[pymethod]
+        fn step(&self, elapsed: ArgIntoFloat) -> f32 {
+            self.inner.step(elapsed.into_float() as f32)
+        }
+
+        /// elapsed_for(weight) -> float：权重反解时间，用于打断/反向接续
+        #[pymethod]
+        fn elapsed_for(&self, weight: ArgIntoFloat) -> f32 {
+            self.inner.elapsed_for(weight.into_float() as f32)
+        }
+
+        /// advance(state, dt) -> float：推进状态并出权重
+        #[pymethod]
+        fn advance(&self, state: PyRef<PyTransitionState>, dt: ArgIntoFloat) -> f32 {
+            let d = dt.into_float() as f32;
+            let w = self.inner.step(*state.elapsed.borrow() + d);
+            *state.elapsed.borrow_mut() += d;
+            w
+        }
+    }
+
+    // ---------- MotionExtractor ----------
+
+    /// MotionDelta —— 一帧根运动增量。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "MotionDelta", unhashable = true)]
+    pub(crate) struct PyMotionDelta {
+        pub(crate) inner: ozz::MotionDelta,
+    }
+
+    impl std::fmt::Debug for PyMotionDelta {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "MotionDelta({:?})", self.inner.translation)
+        }
+    }
+
+    #[pyclass]
+    impl PyMotionDelta {
+        #[pymethod]
+        fn translation(&self, vm: &VirtualMachine) -> PyObjectRef {
+            vm.new_tuple((
+                self.inner.translation[0] as f64,
+                self.inner.translation[1] as f64,
+                self.inner.translation[2] as f64,
+            ))
+            .into()
+        }
+
+        #[pymethod]
+        fn rotation(&self, vm: &VirtualMachine) -> PyObjectRef {
+            vm.new_tuple((
+                self.inner.rotation[0] as f64,
+                self.inner.rotation[1] as f64,
+                self.inner.rotation[2] as f64,
+                self.inner.rotation[3] as f64,
+            ))
+            .into()
+        }
+
+        #[pymethod]
+        fn velocity(&self, vm: &VirtualMachine) -> PyObjectRef {
+            vm.new_tuple((
+                self.inner.velocity[0] as f64,
+                self.inner.velocity[1] as f64,
+                self.inner.velocity[2] as f64,
+            ))
+            .into()
+        }
+    }
+
+    /// MotionExtractor —— 有状态根运动提取。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame_ozz", name = "MotionExtractor", unhashable = true)]
+    pub(crate) struct PyMotionExtractor {
+        pub(crate) inner: RefCell<ozz::MotionExtractor>,
+    }
+
+    impl std::fmt::Debug for PyMotionExtractor {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "MotionExtractor(<root {}>)", self.inner.borrow().root_joint())
+        }
+    }
+
+    impl Constructor for PyMotionExtractor {
+        type Args = MotionArgs;
+        fn py_new(_cls: &Py<PyType>, args: Self::Args, vm: &VirtualMachine) -> PyResult<Self> {
+            let root = opt_usize(&args.root_joint, 0, vm)?;
+            Ok(PyMotionExtractor {
+                inner: RefCell::new(ozz::MotionExtractor::new(root)),
+            })
+        }
+    }
+
+    #[derive(FromArgs)]
+    pub(crate) struct MotionArgs {
+        #[pyarg(any, optional)]
+        root_joint: Option<PyObjectRef>,
+    }
+
+    #[pyclass(with(Constructor))]
+    impl PyMotionExtractor {
+        /// extract(pose, dt) -> (Pose, MotionDelta)
+        #[pymethod]
+        fn extract(
+            &self,
+            pose: PyRef<PyPose>,
+            dt: ArgIntoFloat,
+            vm: &VirtualMachine,
+        ) -> PyResult<PyObjectRef> {
+            let (out, delta) = self
+                .inner
+                .borrow_mut()
+                .extract(&pose.inner.borrow(), dt.into_float() as f32)
+                .map_err(|e| arg_err(vm, e))?;
+            let p = PyPose {
+                inner: RefCell::new(out),
+            }
+            .into_ref(&vm.ctx);
+            let d = PyMotionDelta { inner: delta }.into_ref(&vm.ctx);
+            Ok(vm.new_tuple((p, d)).into())
+        }
+
+        /// reset()：丢掉上一帧根（切动画 / 瞬移后必须调）
+        #[pymethod]
+        fn reset(&self) {
+            self.inner.borrow_mut().reset();
+        }
+    }
+
+    // ---------- 资产构造器（保留：把 glTF 骨架/动画写成 ozz 字节） ----------
 
     fn vec3(obj: PyObjectRef, what: &str, vm: &VirtualMachine) -> PyResult<[f32; 3]> {
         let v = floats(obj, vm)?;
@@ -257,18 +955,49 @@ pub mod pygame_ozz {
         Ok([v[0], v[1], v[2], v[3]])
     }
 
+    fn bone_joints(bones: PyObjectRef, vm: &VirtualMachine) -> PyResult<Vec<::pygame_ozz::build::Joint>> {
+        let items: Vec<PyObjectRef> = vm.extract_elements_with(&bones, |o| Ok(o.to_owned()))?;
+        let mut out = Vec::with_capacity(items.len());
+        for (idx, b) in items.iter().enumerate() {
+            let get = |k: &str| -> PyResult<PyObjectRef> {
+                b.get_item(k, vm).map_err(|_| {
+                    vm.new_value_error(format!("bones[{idx}] 缺字段 '{k}'（要 name/parent/t/r/s）"))
+                })
+            };
+            let name = get("name")?
+                .str(vm)
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let p = i64::try_from_object(vm, get("parent")?)
+                .map_err(|_| vm.new_value_error(format!("bones[{idx}].parent 要整数")))?;
+            if p >= out.len() as i64 {
+                return Err(vm.new_value_error(format!(
+                    "bones[{idx}].parent={p} 不在已有关节 0..{} 之内（父必须在子之前）",
+                    out.len()
+                )));
+            }
+            out.push(::pygame_ozz::build::Joint {
+                name,
+                parent: if p < 0 { None } else { Some(p as usize) },
+                translation: vec3(get("t")?, "t", vm)?,
+                rotation: vec4(get("r")?, "r", vm)?,
+                scale: vec3(get("s")?, "s", vm)?,
+            });
+        }
+        Ok(out)
+    }
+
     /// SkeletonBuilder —— 逐关节攒骨架，to_bytes() 出 .ozz 字节。
-    /// 关节必须父在子前（父索引 < 自己）。
     #[derive(PyPayload)]
     #[pyattr]
     #[pyclass(module = "pygame_ozz", name = "SkeletonBuilder", unhashable = true)]
     pub(crate) struct PySkeletonBuilder {
-        joints: RefCell<Vec<build::Joint>>,
+        joints: RefCell<Vec<::pygame_ozz::build::Joint>>,
     }
 
     impl std::fmt::Debug for PySkeletonBuilder {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str(&format!("SkeletonBuilder(<{} joints>)", self.joints.borrow().len()))
+            write!(f, "SkeletonBuilder(<{} joints>)", self.joints.borrow().len())
         }
     }
 
@@ -283,9 +1012,7 @@ pub mod pygame_ozz {
 
     #[pyclass(with(Constructor))]
     impl PySkeletonBuilder {
-        /// add_joint(name, parent, translation, rotation, scale)：parent
-        /// 传 -1 表示根；rotation 是 [x, y, z, w] 单位四元数，scale 常传
-        /// [1,1,1]。
+        /// add_joint(name, parent, translation, rotation, scale)
         #[pymethod]
         fn add_joint(
             &self,
@@ -303,7 +1030,7 @@ pub mod pygame_ozz {
                     "父索引 {p} 不在已有关节 0..{n} 之内（父必须在子之前）"
                 )));
             }
-            self.joints.borrow_mut().push(build::Joint {
+            self.joints.borrow_mut().push(::pygame_ozz::build::Joint {
                 name: name.to_str().unwrap_or("").to_owned(),
                 parent: if p < 0 { None } else { Some(p as usize) },
                 translation: vec3(translation, "translation", vm)?,
@@ -313,62 +1040,28 @@ pub mod pygame_ozz {
             Ok(())
         }
 
-        /// add_bones(bones)：一次把 modelparse 的 `mesh()["bones"]` 整批
-        /// 转成关节——等价于对每一项调 add_joint，但不用在 Python 里写循环。
-        /// 每项要 name / parent / t / r / s（父仍必须排在子前面）。
+        /// add_bones(bones)：一次把 modelparse 的 mesh()["bones"] 整批转成关节
         #[pymethod]
         fn add_bones(&self, bones: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
-            let items: Vec<PyObjectRef> =
-                vm.extract_elements_with(&bones, |o| Ok(o.to_owned()))?;
-            let mut js = self.joints.borrow_mut();
-            for (idx, b) in items.iter().enumerate() {
-                let get = |k: &str| -> PyResult<PyObjectRef> {
-                    b.get_item(k, vm).map_err(|_| {
-                        vm.new_value_error(format!(
-                            "bones[{idx}] 缺字段 '{k}'（要 name/parent/t/r/s）"
-                        ))
-                    })
-                };
-                let name = get("name")?
-                    .str(vm)
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-                let p = i64::try_from_object(vm, get("parent")?)
-                    .map_err(|_| vm.new_value_error(format!("bones[{idx}].parent 要整数")))?;
-                let n = js.len();
-                if p >= n as i64 {
-                    return Err(vm.new_value_error(format!(
-                        "bones[{idx}].parent={p} 不在已有关节 0..{n} 之内（父必须在子之前）"
-                    )));
-                }
-                js.push(build::Joint {
-                    name,
-                    parent: if p < 0 { None } else { Some(p as usize) },
-                    translation: vec3(get("t")?, "t", vm)?,
-                    rotation: vec4(get("r")?, "r", vm)?,
-                    scale: vec3(get("s")?, "s", vm)?,
-                });
-            }
+            let add = bone_joints(bones, vm)?;
+            self.joints.borrow_mut().extend(add);
             Ok(())
         }
 
-        /// count() -> int：已添加关节数。
         #[pymethod]
         fn count(&self) -> usize {
             self.joints.borrow().len()
         }
 
-        /// to_bytes() -> bytes：骨架资产（可以直接 player_from_bytes）。
         #[pymethod]
         fn to_bytes(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
-            let data = build::skeleton_bytes(&self.joints.borrow())
+            let data = ::pygame_ozz::build::skeleton_bytes(&self.joints.borrow())
                 .ok_or_else(|| vm.new_value_error("骨架写不出：空骨架 / 父索引越界 / 关节过多"))?;
             Ok(vm.ctx.new_bytes(data).into())
         }
     }
 
-    /// AnimationBuilder —— 逐帧攒动画（每帧一份全关节局部变换），
-    /// to_bytes() 出 .ozz 字节。
+    /// AnimationBuilder —— 逐帧攒动画，to_bytes() 出 .ozz 字节。
     #[derive(PyPayload)]
     #[pyattr]
     #[pyclass(module = "pygame_ozz", name = "AnimationBuilder", unhashable = true)]
@@ -381,15 +1074,16 @@ pub mod pygame_ozz {
 
     impl std::fmt::Debug for PyAnimationBuilder {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str(&format!(
+            write!(
+                f,
                 "AnimationBuilder(<{} frames x {} joints>)",
                 self.times.borrow().len(),
                 self.joints.borrow().unwrap_or(0)
-            ))
+            )
         }
     }
 
-    #[derive(rustpython_derive::FromArgs)]
+    #[derive(FromArgs)]
     pub(crate) struct AnimArgs {
         #[pyarg(any, optional)]
         name: Option<PyStrRef>,
@@ -412,7 +1106,6 @@ pub mod pygame_ozz {
 
     #[pyclass(with(Constructor))]
     impl PyAnimationBuilder {
-        /// 一帧入账：校验关节数一致后追加（add_frame / add_baked 共用）。
         fn push_frame(&self, t: f32, v: Vec<f32>) -> Result<(), String> {
             if v.len() % 10 != 0 || v.is_empty() {
                 return Err(format!(
@@ -421,7 +1114,7 @@ pub mod pygame_ozz {
                 ));
             }
             let n = v.len() / 10;
-            let cur = *self.joints.borrow(); // 借用先结束，下面再取 mut
+            let cur = *self.joints.borrow();
             match cur {
                 Some(k) if k != n => {
                     return Err(format!("关节数不一致：前面 {}、这次 {n}", k));
@@ -441,24 +1134,15 @@ pub mod pygame_ozz {
             Ok(())
         }
 
-        /// add_frame(time, locals)：time 是秒（单调递增），locals 是
-        /// **平铺**的每关节 10 个数 [tx,ty,tz, rx,ry,rz,rw, sx,sy,sz]，
-        /// 关节顺序必须与骨架一致。
+        /// add_frame(time, locals)
         #[pymethod]
-        fn add_frame(
-            &self,
-            time: ArgIntoFloat,
-            locals: PyObjectRef,
-            vm: &VirtualMachine,
-        ) -> PyResult<()> {
+        fn add_frame(&self, time: ArgIntoFloat, locals: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
             let t = time.into_float() as f32;
             self.push_frame(t, floats(locals, vm)?)
                 .map_err(|e| vm.new_value_error(e))
         }
 
-        /// add_baked(baked)：一次把 modelparse 的 `bake()` 结果整批加进来
-        /// （times + locals 平铺，等价于逐帧 add_frame），不用在 Python 里
-        /// 按帧切片。
+        /// add_baked(baked)
         #[pymethod]
         fn add_baked(&self, baked: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
             let times = floats(
@@ -487,33 +1171,55 @@ pub mod pygame_ozz {
             let per_frame = locals.len() / times.len();
             for (i, t) in times.iter().enumerate() {
                 let seg = locals[i * per_frame..(i + 1) * per_frame].to_vec();
-                self.push_frame(*t, seg)
-                    .map_err(|e| vm.new_value_error(e))?;
+                self.push_frame(*t, seg).map_err(|e| vm.new_value_error(e))?;
             }
             Ok(())
         }
 
-        /// count() -> int：已加帧数。
         #[pymethod]
         fn count(&self) -> usize {
             self.times.borrow().len()
         }
 
-        /// duration() -> float：最后一帧时间（秒）。
         #[pymethod]
         fn duration(&self) -> f32 {
             self.times.borrow().last().copied().unwrap_or(0.0)
         }
 
-        /// to_bytes() -> bytes：动画资产（可以直接 player_from_bytes）。
         #[pymethod]
         fn to_bytes(&self, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
             let times = self.times.borrow();
             let frames = self.frames.borrow();
-            let data = build::animation_bytes(&self.name, &times, &frames).ok_or_else(|| {
-                vm.new_value_error("动画写不出：帧数 < 2 / 时间非递增 / 关节数为 0")
-            })?;
+            let data = ::pygame_ozz::build::animation_bytes(&self.name, &times, &frames)
+                .ok_or_else(|| vm.new_value_error("动画写不出：帧数 < 2 / 时间非递增 / 关节数为 0"))?;
             Ok(vm.ctx.new_bytes(data).into())
+        }
+    }
+
+    // ---------- demo 资产 ----------
+
+    /// demo_skeleton() -> Skeleton：内嵌 ozz playback 测试骨架
+    #[pyfunction]
+    fn demo_skeleton(vm: &VirtualMachine) -> PyResult<PyRef<PySkeleton>> {
+        match ozz::Skeleton::from_bytes(ozz::demo_skeleton_bytes()) {
+            Ok(s) => Ok(PySkeleton { inner: Arc::new(s) }.into_ref(&vm.ctx)),
+            Err(e) => Err(arg_err(vm, e)),
+        }
+    }
+
+    /// demo_clip(loop=True) -> Clip：内嵌 ozz playback 测试动画
+    #[pyfunction]
+    fn demo_clip(vm: &VirtualMachine) -> PyResult<PyRef<PyClip>> {
+        let skel = match ozz::Skeleton::from_bytes(ozz::demo_skeleton_bytes()) {
+            Ok(s) => s,
+            Err(e) => return Err(arg_err(vm, e)),
+        };
+        match ozz::Clip::from_bytes(ozz::demo_animation_bytes(), &skel, true) {
+            Ok(c) => Ok(PyClip {
+                inner: RefCell::new(c),
+            }
+            .into_ref(&vm.ctx)),
+            Err(e) => Err(arg_err(vm, e)),
         }
     }
 }
