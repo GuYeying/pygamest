@@ -21,7 +21,7 @@ pub mod pygame_ozz {
         function::ArgIntoFloat, PyObjectRef, Py, PyPayload, PyRef, PyResult, VirtualMachine,
         types::Constructor, builtins::PyType,
     };
-    use rustpython_vm::builtins::{PyBytesRef, PyStrRef};
+    use rustpython_vm::builtins::{PyBytesRef, PyDict, PyStrRef};
     use rustpython_vm::TryFromObject;
     use ::pygame_ozz as ozz;
     use std::cell::RefCell;
@@ -183,6 +183,21 @@ pub mod pygame_ozz {
         names: PyObjectRef,
         #[pyarg(any, optional)]
         feather: Option<PyObjectRef>,
+    }
+
+    #[derive(FromArgs)]
+    pub(crate) struct MaskNewArgs {
+        skel: PyRef<PySkeleton>,
+        #[pyarg(any, optional)]
+        names: Option<PyObjectRef>,
+        #[pyarg(any, optional)]
+        feather: Option<PyObjectRef>,
+        #[pyarg(any, optional)]
+        weights: Option<PyObjectRef>,
+        #[pyarg(any, optional)]
+        default: Option<PyObjectRef>,
+        #[pyarg(any, optional)]
+        root: Option<PyObjectRef>,
     }
 
     #[pyclass]
@@ -351,7 +366,7 @@ pub mod pygame_ozz {
         }
     }
 
-    #[pyclass]
+    #[pyclass(with(Constructor))]
     impl PyMask {
         #[pymethod]
         fn n_joints(&self) -> usize {
@@ -372,6 +387,53 @@ pub mod pygame_ozz {
                 .map(|s| vm.ctx.new_str(s.clone()).into())
                 .collect();
             vm.ctx.new_list(items).into()
+        }
+    }
+
+    impl Constructor for PyMask {
+        type Args = MaskNewArgs;
+
+        fn py_new(_cls: &Py<PyType>, args: Self::Args, vm: &VirtualMachine) -> PyResult<Self> {
+            let mut table_owned: Vec<(String, f32)> = Vec::new();
+            if let Some(obj) = args.weights {
+                let d = obj.downcast_ref::<PyDict>().ok_or_else(|| {
+                    vm.new_type_error("weights 要 dict[str, float]".to_owned())
+                })?;
+                for (k, v) in d.items_vec() {
+                    let name = k.str(vm)?.to_string();
+                    let w = f64::try_from_object(vm, v.clone())
+                        .map_err(|_| vm.new_type_error(format!("weights[{name}] 要数字")))?;
+                    table_owned.push((name, w as f32));
+                }
+            }
+            let names: Vec<String> = match &args.names {
+                Some(o) => vm.extract_elements_with(o, |x| Ok(x.str(vm)?.to_string()))?,
+                None => Vec::new(),
+            };
+            let feather = opt_usize(&args.feather, 0, vm)? as u32;
+            let default = match &args.default {
+                Some(o) => f64::try_from_object(vm, o.clone())? as f32,
+                None => 0.0,
+            };
+            let root = match &args.root {
+                Some(o) => Some(o.str(vm)?.to_string()),
+                None => None,
+            };
+
+            let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+            let table: Vec<(&str, f32)> =
+                table_owned.iter().map(|(s, w)| (s.as_str(), *w)).collect();
+            let spec = ozz::MaskSpec {
+                names: &name_refs,
+                feather,
+                table: &table,
+                default,
+                root: root.as_deref(),
+            };
+            match ozz::Mask::build(&args.skel.inner, &spec) {
+                Ok(m) => Ok(PyMask { inner: Arc::new(m) }),
+                Err(e) => Err(arg_err(vm, e)),
+            }
         }
     }
 
