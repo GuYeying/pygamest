@@ -420,6 +420,9 @@ use std::cell::Cell;
             pub(crate) topology: std::cell::RefCell<Option<starfish_pygame::render::batch::BatchTopology>>,
             /// 剔除约定（None = "none"；闭实体生成器烤入 "back"）
             pub(crate) cull: std::cell::RefCell<Option<String>>,
+            /// 深度约定（None = 跟随通道深度；False = 本批不测不写深度
+            /// ——3D 场景里调试线恒压最前）
+            pub(crate) depth: std::cell::RefCell<Option<bool>>,
         }
 
         impl std::fmt::Debug for PyVertexBuf {
@@ -442,6 +445,7 @@ use std::cell::Cell;
                     indices: std::cell::RefCell::new(Vec::new()),
                     topology: std::cell::RefCell::new(None),
                     cull: std::cell::RefCell::new(None),
+                    depth: std::cell::RefCell::new(None),
                 })
             }
         }
@@ -503,6 +507,31 @@ use std::cell::Cell;
                         )))
                     }
                 }
+                Ok(())
+            }
+
+            /// depth 属性（深度约定随数据）：None = 跟随通道深度；
+            /// False = 本批不测不写深度（3D 场景主屏深度恒开，模型先写
+            /// 深度会挡住调试线——False 即"恒压最前"）。
+            #[pygetset]
+            fn depth(&self) -> Option<bool> {
+                *self.depth.borrow()
+            }
+
+            #[pygetset(setter)]
+            fn set_depth(
+                &self,
+                value: PyObjectRef,
+                vm: &VirtualMachine,
+            ) -> PyResult<()> {
+                use rustpython_vm::AsObject;
+                if value.is(&vm.ctx.none()) {
+                    *self.depth.borrow_mut() = None;
+                    return Ok(());
+                }
+                let b = bool::try_from_object(vm, value)
+                    .map_err(|_| vm.new_type_error("depth 须为 True/False/None"))?;
+                *self.depth.borrow_mut() = Some(b);
                 Ok(())
             }
 
@@ -590,6 +619,7 @@ use std::cell::Cell;
                 indices: std::cell::RefCell::new(g.indices),
                 topology: std::cell::RefCell::new(None),
                 cull: std::cell::RefCell::new(None),
+                depth: std::cell::RefCell::new(None),
             }
         }
 
@@ -624,6 +654,7 @@ use std::cell::Cell;
             color: Option<[f32; 4]>,
             state: DrawState,
             wireframe: bool,
+            depth: Option<bool>,
         ) -> PyResult<()> {
             // per-call transform CPU 烘（affine——与旧 batch bake 的
             // transform_point3 逐位同构）
@@ -641,24 +672,26 @@ use std::cell::Cell;
                 }
                 None => points,
             };
+            // 段级深度随数据（VertexBuf.depth）：push 时临时落到 batch 段，
+            // 推完还原——不污染后续图元的会话态
+            let push = |b: &mut starfish_pygame::render::batch::Batch, c: [f32; 4]| {
+                let prev = b.depth_snapshot();
+                b.set_depth(depth);
+                b.push_stream_state(topo, points, indices, c, state, wireframe);
+                b.set_depth(prev);
+            };
             match route(f, vm)? {
                 Target::Surf(s) => {
                     let c = color.unwrap_or_else(|| s.surface.current_draw_color());
-                    s.surface.with_batch(|b| {
-                        b.push_stream_state(topo, points, indices, c, state, wireframe);
-                    });
+                    s.surface.with_batch(|b| push(b, c));
                 }
                 Target::Active => bridge::with_session(vm, |t| {
                     let c = color.unwrap_or_else(|| t.current_draw_color());
-                    t.with_batch(|b| {
-                        b.push_stream_state(topo, points, indices, c, state, wireframe);
-                    });
+                    t.with_batch(|b| push(b, c));
                 })?,
                 Target::Targets => bridge::with_mrt_session(vm, |t| {
                     let c = color.unwrap_or_else(|| t.current_draw_color());
-                    t.with_batch(|b| {
-                        b.push_stream_state(topo, points, indices, c, state, wireframe);
-                    });
+                    t.with_batch(|b| push(b, c));
                 })?,
             }
             Ok(())
@@ -719,6 +752,7 @@ use std::cell::Cell;
                 .unwrap_or(BatchTopology::Triangles);
             let points = args.data.points.borrow().clone();
             let indices = args.data.indices.borrow().clone();
+            let depth = *args.data.depth.borrow();
             let transform = args.transform.as_ref().map(|m| m.0.get());
             let color = args.color.as_ref().map(sf_color);
             // 唯一渲染路径：与 3D 便捷口共用 draw_stream_core
@@ -732,6 +766,7 @@ use std::cell::Cell;
                 color,
                 state,
                 wireframe,
+                depth,
             )
         }
 
