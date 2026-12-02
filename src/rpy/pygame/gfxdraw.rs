@@ -605,20 +605,30 @@ use std::cell::Cell;
             }
         }
 
-        /// Geometry → VertexBuf（生成器共用：抽 pos 流 + 索引；拓扑默认
-        /// Triangles——线族 gen 后自行覆写 Lines；cull 默认 none——闭
-        /// 实体 gen 后烤入 back）
-        fn geo_to_buf(g: starfish_gfx::geometry::Geometry) -> PyVertexBuf {
+        /// 图元结果 → VertexBuf（生成器共用：pos 流 + 索引 + 拓扑/剔除
+        /// 约定随数据走——约定由 starfish-gfx `prim::Shape` 一并给出，
+        /// 本层不再自己判断哪个族是线、哪个族要背剔）
+        fn shape_to_buf(s: starfish_gfx::Shape) -> PyVertexBuf {
+            use starfish_gfx::{Cull, Topology};
+            let g = s.geometry;
             let points: Vec<f32> = g
                 .vertices
                 .iter()
                 .flat_map(|v| v.pos.iter().copied())
                 .collect();
+            let topology = match s.topology {
+                Topology::Triangles => None, // 缺省即 Triangles
+                Topology::Lines => Some(starfish_pygame::render::batch::BatchTopology::Lines),
+            };
+            let cull = match s.cull {
+                Cull::None => None,
+                Cull::Back => Some("back".to_owned()),
+            };
             PyVertexBuf {
                 points: std::cell::RefCell::new(points),
                 indices: std::cell::RefCell::new(g.indices),
-                topology: std::cell::RefCell::new(None),
-                cull: std::cell::RefCell::new(None),
+                topology: std::cell::RefCell::new(topology),
+                cull: std::cell::RefCell::new(cull),
                 depth: std::cell::RefCell::new(None),
             }
         }
@@ -789,13 +799,7 @@ use std::cell::Cell;
                 .map(|f| f.into_float() as f32)
                 .ok_or_else(|| vm.new_type_error("gen_circle(radius, segments=48)"))?;
             let seg = kw_arg_int(&args, vm, "segments", 48)?;
-            let g = starfish_gfx::geometry::shape2d::circle(
-                glam::Vec2::ZERO,
-                radius,
-                seg,
-                [1.0; 4],
-            );
-            Ok(geo_to_buf(g))
+            Ok(shape_to_buf(starfish_gfx::prim::circle(radius, seg)))
         }
 
         /// gen_circle_outline(radius, segments=64) -> VertexBuf：圆周线
@@ -810,15 +814,7 @@ use std::cell::Cell;
                 .map(|f| f.into_float() as f32)
                 .ok_or_else(|| vm.new_type_error("gen_circle_outline(radius, segments=64)"))?;
             let seg = kw_arg_int(&args, vm, "segments", 64)?;
-            let g = starfish_gfx::geometry::shape2d::circle_outline(
-                glam::Vec2::ZERO,
-                radius,
-                seg,
-                [1.0; 4],
-            );
-            let buf = geo_to_buf(g);
-            buf.topology.replace(Some(starfish_pygame::render::batch::BatchTopology::Lines));
-            Ok(buf)
+            Ok(shape_to_buf(starfish_gfx::prim::circle_outline(radius, seg)))
         }
 
         /// gen_rect(w, h) -> VertexBuf：填充矩形（中心原点局部坐标）。
@@ -834,14 +830,7 @@ use std::cell::Cell;
             if dims.len() < 2 {
                 return Err(vm.new_type_error("gen_rect(w, h)"));
             }
-            let hw = dims[0] * 0.5;
-            let hh = dims[1] * 0.5;
-            let g = starfish_gfx::geometry::shape2d::rect(
-                glam::vec2(-hw, -hh),
-                glam::vec2(hw, hh),
-                [1.0; 4],
-            );
-            Ok(geo_to_buf(g))
+            Ok(shape_to_buf(starfish_gfx::prim::rect(dims[0], dims[1])))
         }
 
         /// gen_rect_outline(w, h) -> VertexBuf：矩形周界线（中心原点，
@@ -858,16 +847,7 @@ use std::cell::Cell;
             if dims.len() < 2 {
                 return Err(vm.new_type_error("gen_rect_outline(w, h)"));
             }
-            let hw = dims[0] * 0.5;
-            let hh = dims[1] * 0.5;
-            let g = starfish_gfx::geometry::shape2d::rect_outline(
-                glam::vec2(-hw, -hh),
-                glam::vec2(hw, hh),
-                [1.0; 4],
-            );
-            let buf = geo_to_buf(g);
-            buf.topology.replace(Some(starfish_pygame::render::batch::BatchTopology::Lines));
-            Ok(buf)
+            Ok(shape_to_buf(starfish_gfx::prim::rect_outline(dims[0], dims[1])))
         }
 
         /// gen_polygon(points) -> VertexBuf：多边形（扇化三角化；输入
@@ -882,8 +862,7 @@ use std::cell::Cell;
                 .iter()
                 .map(|(x, y)| glam::vec2(*x as f32, *y as f32))
                 .collect();
-            let g = starfish_gfx::geometry::shape2d::polygon(&pts, [1.0; 4]);
-            Ok(geo_to_buf(g))
+            Ok(shape_to_buf(starfish_gfx::prim::polygon(&pts)))
         }
 
         /// gen_cube(size) -> VertexBuf：立方体（中心原点，6 面三角化；
@@ -897,15 +876,7 @@ use std::cell::Cell;
                 .and_then(|o| ArgIntoFloat::try_from_object(vm, o.clone()).ok())
                 .map(|f| f.into_float() as f32)
                 .ok_or_else(|| vm.new_type_error("gen_cube(size)"))?;
-            let h = size * 0.5;
-            let g = starfish_gfx::geometry::shape3d::cube(
-                glam::vec3(-h, -h, -h),
-                glam::vec3(h, h, h),
-                [1.0; 4],
-            );
-            let buf = geo_to_buf(g);
-            buf.cull.replace(Some("back".to_owned()));
-            Ok(buf)
+            Ok(shape_to_buf(starfish_gfx::prim::cube(size)))
         }
 
         /// gen_line(x1, y1, x2, y2) -> VertexBuf：线段（lines 拓扑消费；
@@ -924,14 +895,7 @@ use std::cell::Cell;
             if p.len() < 4 {
                 return Err(vm.new_type_error("gen_line(x1, y1, x2, y2)"));
             }
-            let g = starfish_gfx::geometry::shape2d::line(
-                glam::vec2(p[0], p[1]),
-                glam::vec2(p[2], p[3]),
-                [1.0; 4],
-            );
-            let buf = geo_to_buf(g);
-            buf.topology.replace(Some(starfish_pygame::render::batch::BatchTopology::Lines));
-            Ok(buf)
+            Ok(shape_to_buf(starfish_gfx::prim::line(p[0], p[1], p[2], p[3])))
         }
 
         /// gen_arc(radius, start_deg, stop_deg, segments=0) -> VertexBuf：
@@ -954,21 +918,11 @@ use std::cell::Cell;
                 return Err(vm.new_type_error("gen_arc(radius, start_deg, stop_deg, segments=0)"));
             }
             let (r, a0, a1) = (p[0], p[1], p[2]);
-            // 分段密度策略（py API 默认语义）：每 ~10° 一段，clamp 4..256
-            let sweep = (a1 - a0).abs();
-            let seg = kw_arg_int(&args, vm, "segments", 0)?
-                .max(((sweep / 10.0).ceil() as u32).clamp(4, 256));
-            let g = starfish_gfx::geometry::shape2d::arc(
-                glam::Vec2::ZERO,
-                r,
-                a0,
-                a1,
-                seg,
-                [1.0; 4],
-            );
-            let buf = geo_to_buf(g);
-            buf.topology.replace(Some(starfish_pygame::render::batch::BatchTopology::Lines));
-            Ok(buf)
+            // 分段密度策略（py API 默认语义）：用户值不小于自适应下限
+            // （每 ~10° 一段，clamp 4..256）
+            let auto = (((a1 - a0).abs() / 10.0).ceil() as u32).clamp(4, 256);
+            let seg = kw_arg_int(&args, vm, "segments", 0)?.max(auto);
+            Ok(shape_to_buf(starfish_gfx::prim::arc(r, a0, a1, seg)))
         }
 
         /// gen_ellipse(rx, ry, segments=48) -> VertexBuf：填充椭圆（扇形
@@ -988,13 +942,7 @@ use std::cell::Cell;
                 return Err(vm.new_type_error("gen_ellipse(rx, ry, segments=48)"));
             }
             let seg = kw_arg_int(&args, vm, "segments", 48)?;
-            let g = starfish_gfx::geometry::shape2d::ellipse(
-                glam::Vec2::ZERO,
-                glam::vec2(p[0], p[1]),
-                seg,
-                [1.0; 4],
-            );
-            Ok(geo_to_buf(g))
+            Ok(shape_to_buf(starfish_gfx::prim::ellipse(p[0], p[1], seg)))
         }
 
         /// gen_polygon_outline(points) -> VertexBuf：多边形周界线（闭合
@@ -1009,10 +957,7 @@ use std::cell::Cell;
                 .iter()
                 .map(|(x, y)| glam::vec2(*x as f32, *y as f32))
                 .collect();
-            let g = starfish_gfx::geometry::shape2d::polyline(&pts, true, [1.0; 4]);
-            let buf = geo_to_buf(g);
-            buf.topology.replace(Some(starfish_pygame::render::batch::BatchTopology::Lines));
-            Ok(buf)
+            Ok(shape_to_buf(starfish_gfx::prim::polygon_outline(&pts)))
         }
 
         /// gen_sphere(radius, segments_u=16, segments_v=12) -> VertexBuf：
@@ -1028,16 +973,7 @@ use std::cell::Cell;
                 .ok_or_else(|| vm.new_type_error("gen_sphere(radius, segments_u=16, segments_v=12)"))?;
             let su = kw_arg_int(&args, vm, "segments_u", 16)?;
             let sv = kw_arg_int(&args, vm, "segments_v", 12)?;
-            let g = starfish_gfx::geometry::shape3d::sphere(
-                glam::Vec3::ZERO,
-                radius,
-                su,
-                sv,
-                [1.0; 4],
-            );
-            let buf = geo_to_buf(g);
-            buf.cull.replace(Some("back".to_owned()));
-            Ok(buf)
+            Ok(shape_to_buf(starfish_gfx::prim::sphere(radius, su, sv)))
         }
 
         /// gen_plane(center, right, up, size) -> VertexBuf：任意朝向面片
@@ -1048,14 +984,12 @@ use std::cell::Cell;
             if center.len() < 3 || right.len() < 3 || up.len() < 3 || size.len() < 2 {
                 return Err(vm.new_type_error("gen_plane(center[3], right[3], up[3], size[2])"));
             }
-            let g = starfish_gfx::geometry::shape3d::plane(
+            Ok(shape_to_buf(starfish_gfx::prim::plane(
                 glam::vec3(center[0], center[1], center[2]),
                 glam::vec3(right[0], right[1], right[2]),
                 glam::vec3(up[0], up[1], up[2]),
                 glam::vec2(size[0], size[1]),
-                [1.0; 4],
-            );
-            Ok(geo_to_buf(g))
+            )))
         }
 
         /// gen_box(min, max) -> VertexBuf：轴对齐盒（min=[x,y,z] / max=
@@ -1065,14 +999,10 @@ use std::cell::Cell;
             if min.len() < 3 || max.len() < 3 {
                 return Err(vm.new_type_error("gen_box(min[3], max[3])"));
             }
-            let g = starfish_gfx::geometry::shape3d::cube(
+            Ok(shape_to_buf(starfish_gfx::prim::box3(
                 glam::vec3(min[0], min[1], min[2]),
                 glam::vec3(max[0], max[1], max[2]),
-                [1.0; 4],
-            );
-            let buf = geo_to_buf(g);
-            buf.cull.replace(Some("back".to_owned()));
-            Ok(buf)
+            )))
         }
 
         /// gen_polygon3d(points) -> VertexBuf：3D 多边形板（扁平
@@ -1089,8 +1019,7 @@ use std::cell::Cell;
                 .chunks_exact(3)
                 .map(|c| glam::vec3(c[0], c[1], c[2]))
                 .collect();
-            let g = starfish_gfx::geometry::shape3d::polygon_3d(&pts, [1.0; 4]);
-            Ok(geo_to_buf(g))
+            Ok(shape_to_buf(starfish_gfx::prim::polygon3d(&pts)))
         }
 
         /// gen_cylinder(radius, height, segments=24) -> VertexBuf：圆柱
@@ -1110,16 +1039,7 @@ use std::cell::Cell;
                 return Err(vm.new_type_error("gen_cylinder(radius, height, segments=24)"));
             }
             let seg = kw_arg_int(&args, vm, "segments", 24)?;
-            let g = starfish_gfx::geometry::shape3d::cylinder(
-                glam::vec3(0.0, -p[1] * 0.5, 0.0),
-                p[0],
-                p[1],
-                seg,
-                [1.0; 4],
-            );
-            let buf = geo_to_buf(g);
-            buf.cull.replace(Some("back".to_owned()));
-            Ok(buf)
+            Ok(shape_to_buf(starfish_gfx::prim::cylinder(p[0], p[1], seg)))
         }
 
         /// gen_cone(radius, height, segments=24) -> VertexBuf：圆锥（中心
@@ -1139,16 +1059,7 @@ use std::cell::Cell;
                 return Err(vm.new_type_error("gen_cone(radius, height, segments=24)"));
             }
             let seg = kw_arg_int(&args, vm, "segments", 24)?;
-            let g = starfish_gfx::geometry::shape3d::cone(
-                glam::vec3(0.0, -p[1] * 0.5, 0.0),
-                p[0],
-                p[1],
-                seg,
-                [1.0; 4],
-            );
-            let buf = geo_to_buf(g);
-            buf.cull.replace(Some("back".to_owned()));
-            Ok(buf)
+            Ok(shape_to_buf(starfish_gfx::prim::cone(p[0], p[1], seg)))
         }
 
         /// draw_surface(f, src, transform=None, src_rect=None, dst_rect=None,
