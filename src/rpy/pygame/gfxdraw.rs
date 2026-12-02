@@ -424,6 +424,8 @@ use std::cell::Cell;
             pub(crate) cull: std::cell::RefCell<Option<starfish_gfx::Cull>>,
             /// 深度约定（None = 跟随通道深度；False = 本批不测不写深度）
             pub(crate) depth: std::cell::RefCell<Option<bool>>,
+            /// 面法线光（gen_* 的 3D 体烤入 true；手写 buf 默认 false = 纯色）
+            pub(crate) shaded: std::cell::Cell<bool>,
             /// GPU 变体缓存（键 = 几何版本 × transform × color）
             pub(crate) cache: std::cell::RefCell<Vec<CachedVariant>>,
         }
@@ -477,12 +479,14 @@ use std::cell::Cell;
                 for v in &mut geo.vertices {
                     v.color = color;
                 }
-                let buf = std::sync::Arc::new(starfish_gfx::VertexBuf::from_parts(
+                let mut buf = starfish_gfx::VertexBuf::from_parts(
                     access,
                     &geo,
                     self.topology_now(),
                     self.cull_now(),
-                ));
+                );
+                buf.shaded = self.shaded.get();
+                let buf = std::sync::Arc::new(buf);
                 let mut cache = self.cache.borrow_mut();
                 if cache.len() >= 16 {
                     cache.clear();
@@ -518,6 +522,7 @@ use std::cell::Cell;
                     topology: std::cell::RefCell::new(None),
                     cull: std::cell::RefCell::new(None),
                     depth: std::cell::RefCell::new(None),
+                    shaded: std::cell::Cell::new(false),
                     cache: std::cell::RefCell::new(Vec::new()),
                 })
             }
@@ -583,6 +588,24 @@ use std::cell::Cell;
                 // 剔除固化进 VertexBuf 状态，版本 +1 失效缓存
                 self.rev.set(self.rev.get() + 1);
                 Ok(())
+            }
+
+            /// shaded 属性（面法线光随数据）：3D 体生成器（box/sphere/
+            /// cylinder/cone/polygon3d/plane）烤入 True——各面按朝向分
+            /// 明暗；2D 族与线恒 False（纯色，color 就是 color）；手写
+            /// VertexBuf 缺省 False，想要立体感自己开。
+            #[pygetset]
+            fn shaded(&self) -> bool {
+                self.shaded.get()
+            }
+
+            #[pygetset(setter)]
+            fn set_shaded(&self, value: bool) {
+                // 打光落在 GPU 变体上，版本 +1 让旧变体失效重建
+                if self.shaded.get() != value {
+                    self.shaded.set(value);
+                    self.rev.set(self.rev.get() + 1);
+                }
             }
 
             /// depth 属性（深度约定随数据）：None = 跟随通道深度；
@@ -715,6 +738,7 @@ use std::cell::Cell;
                 topology: std::cell::RefCell::new(Some(s.topology)),
                 cull: std::cell::RefCell::new(Some(s.cull)),
                 depth: std::cell::RefCell::new(None),
+                shaded: std::cell::Cell::new(s.shaded),
                 cache: std::cell::RefCell::new(Vec::new()),
             }
         }

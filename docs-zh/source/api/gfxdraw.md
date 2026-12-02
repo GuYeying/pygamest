@@ -126,6 +126,10 @@ indices)` 设置索引；`clear()` 清空复用容器。
 背面剔除就设它；`"front"` 与其他值拒绝（`ValueError`）。线拓扑忽略
 剔除（无面可剔）。
 
+**`shaded` 属性**（可读写）：`False`（默认，纯色）/ `True`（面法线
+明暗）。3D 体生成器烤入 `True`，2D 族与线恒 `False`；手写流想要立体
+感自己置 `True`（只对三角拓扑生效，机制见页末 3D 族约定）。
+
 ```python
 buf = pygame.gfxdraw.VertexBuf()
 buf.add_points([x1, y1, 0, x2, y2, 0, x3, y3, 0])   # 3 个点
@@ -181,13 +185,15 @@ Rust 内生成几何（顶点已带 uv/颜色槽位），返回 `VertexBuf`—�
 - **已知边界**：负行列数变换（镜像 `mat4_scale(-1,1,1)` 等）翻转绕序，
   烤入的 back 会剔掉本应可见的面（静默隐形）——det<0 自动翻转剔除
   属后续批次，现版镜像场景请 `buf.cull = "none"` 或复制缓冲覆写；
-- **面法线明暗默认开**（2026-12-02 起）：进了深度通道的三角填充（即
-  `render_depth()` 会话里的 `gen_*` 3D 体）按三角朝向打一盏固定主光
+- **面法线明暗默认开**（2026-12-02 起）：3D 体生成器（`gen_cube` /
+  `gen_box` / `gen_sphere` / `gen_cylinder` / `gen_cone` / `gen_plane` /
+  `gen_polygon3d`）烤入 `shaded = True`，按三角朝向打一盏固定主光
   ——立方体能看出顶/正/侧三档亮度，球/柱/锥有环绕明暗、棱边自然显形。
   顶点不带法线，法线由片元用视空间位置差分求得，所以是 **flat**：每个
   三角一色阶，三角交界有 1px 接缝（这是 flat 的固有特征，不是错缝）。
-  2D 会话、线拓扑、线框、`buf.depth = False` 的浮层一律纯色直出，
-  颜色与旧版逐像素一致；
+  **2D 族与线拓扑恒 `shaded = False`**，纯色直出、颜色与旧版逐像素
+  一致；手写 `VertexBuf` 缺省也是 `False`，想要立体感置
+  `buf.shaded = True` 即可（线框永远不打光）；
 - 旧 3D 直调口（`cube(f, min, max)` / `sphere(f, center, r)` /
   `cylinder(f, base_center, r, h)` 等带绝对坐标的便捷口）**已删除**，
   文档/案例里再出现即过期写法。
