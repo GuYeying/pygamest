@@ -170,7 +170,7 @@ Rust 内生成位置流，返回 `VertexBuf`——性能与生成全程不落地
 
 ## <span class="c-func">贴图通道（draw_surface）</span>
 
-#### <span class="c-func">draw_surface(f, src, transform=None, src_rect=None, dst_rect=None, tint=None, blend=None)</span>
+#### <span class="c-func">draw_surface(f, src, transform=None, src_rect=None, dst_rect=None, tint=None, alpha=None, blend=None)</span>
 
 画一张离屏面（单口——原 `draw_surface` / `draw_surface_uv` /
 `draw_surface_tf` 三口已合并，后两个名字**不存在**）。
@@ -182,6 +182,8 @@ Rust 内生成位置流，返回 `VertexBuf`——性能与生成全程不落地
 - `src_rect=[u0, v0, u1, v1]`：源面**归一化 UV** 子区域（不是像素）——
   精灵表/九宫格切片用它。
 - `tint=(r, g, b, a)`：整体染色（乘算）；`None` = 原色直出。
+- `alpha=0..255`：整体透明度（与 `tint` 的 a 分量相乘）。`alpha` 混合档下
+  就是最终不透明度——只想淡入淡出时不必再借 `tint` 传一次白色。
 - `blend`：同 `draw_batch`（逐次管线状态）。剔除恒 `none`（quad 每次
   绘制 1-4 个，剔除收益趋零——无 `cull` kwarg，传了即 `TypeError`）。
 
@@ -191,6 +193,7 @@ pygame.gfxdraw.draw_surface(t, sprites, src_rect=(0.5, 0.0, 1.0, 0.5),
 pygame.gfxdraw.draw_surface(t, sheet,
                             transform=pygame.math.mat4_translation(0, 0, 0)
                             @ rot, tint=(255, 120, 120, 255))
+pygame.gfxdraw.draw_surface(t, panel, dst_rect=(0, 0, 320, 64), alpha=128)
 ```
 
 ## <span class="c-func">动画与外接管线插座</span>

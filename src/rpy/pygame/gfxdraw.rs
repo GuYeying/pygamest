@@ -1063,7 +1063,7 @@ use std::cell::Cell;
         }
 
         /// draw_surface(f, src, transform=None, src_rect=None, dst_rect=None,
-        /// tint=None, blend=None)：
+        /// tint=None, alpha=None, blend=None)：
         /// 画离屏面统一口（2026-11-27 接口破坏定约——uv/tf/centered 三口
         /// 合并）。约束：transform 与 dst_rect **互斥**（同给 = ValueError）。
         /// 路由真值表：
@@ -1089,6 +1089,10 @@ use std::cell::Cell;
             dst_rect: Option<Vec<f64>>,
             #[pyarg(any, optional)]
             tint: Option<SfColor>,
+            /// 整体透明度（0..255；与 tint 的 a 分量相乘——不借 tint 传色
+            /// 也能单独调透明度）
+            #[pyarg(any, optional)]
+            alpha: Option<ArgIntoFloat>,
             /// 混合档位（None = alpha）
             #[pyarg(any, optional)]
             blend: Option<String>,
@@ -1126,6 +1130,16 @@ use std::cell::Cell;
                     color[2] * t[2],
                     color[3] * t[3],
                 ];
+            }
+            // 整体透明度（与 tint 独立；alpha 混合档下 = 最终不透明度）
+            if let Some(a) = args.alpha {
+                let a = a.into_float();
+                if !(0.0..=255.0).contains(&a) {
+                    return Err(vm.new_value_error(format!(
+                        "draw_surface：alpha 须在 0..255，实际 {a}"
+                    )));
+                }
+                color[3] *= (a / 255.0) as f32;
             }
             // src_rect：UV 归一化 [u0,v0,u1,v1]（None = 整张）
             let uv = match &args.src_rect {
