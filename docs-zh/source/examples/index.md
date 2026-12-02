@@ -18,7 +18,7 @@
 | `net_test.py` | pygame.net（TCP 分帧回声 + UDP 自环；需回声服） |
 | `video_test.py` | pygame.video（BBB 测试片全链断言） |
 | `font_test.py` | pygame.font（字体全链） |
-| `draw_test.py` | pygame.draw 六形状 + 半透明 |
+| `gfxdraw_test.py` | 图元六形状（gfxdraw gen + draw_batch）＋半透明 |
 | `input_test.py` | key / mouse / event 输入三件套 |
 | `window_mode_test.py` | 显示模式运行时切换（单选四模式——手机测试定向） |
 | `touch_test.py` | 触摸（手机定向） |
