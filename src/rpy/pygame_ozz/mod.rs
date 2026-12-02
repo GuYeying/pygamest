@@ -292,6 +292,25 @@ pub mod pygame_ozz {
             }
         }
 
+        /// mask_indices(indices, feather=1) -> Mask：按骨索引建，省掉名字查找
+        #[pymethod]
+        fn mask_indices(
+            &self,
+            indices: PyObjectRef,
+            feather: Option<PyObjectRef>,
+            vm: &VirtualMachine,
+        ) -> PyResult<PyRef<PyMask>> {
+            let idx: Vec<usize> = vm.extract_elements_with(&indices, |o| {
+                usize::try_from_object(vm, o.clone())
+                    .map_err(|_| vm.new_type_error("indices 要整数序列".to_owned()))
+            })?;
+            let feather = opt_usize(&feather, 1, vm)? as u32;
+            match self.inner.mask_indices(&idx, feather) {
+                Ok(m) => Ok(PyMask { inner: Arc::new(m) }.into_ref(&vm.ctx)),
+                Err(e) => Err(arg_err(vm, e)),
+            }
+        }
+
         /// model_matrices(pose) -> Array[f32]：每骨 16 f32 列主序
         #[pymethod]
         fn model_matrices(&self, pose: PyRef<PyPose>, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
@@ -388,6 +407,15 @@ pub mod pygame_ozz {
                 .collect();
             vm.ctx.new_list(items).into()
         }
+
+        /// weights_array() -> Array[f32]：整张表导出来看（调试用）
+        #[pymethod]
+        fn weights_array(&self, vm: &VirtualMachine) -> PyObjectRef {
+            let vals: Vec<f32> = (0..self.inner.n_joints())
+                .map(|j| self.inner.weight(j))
+                .collect();
+            PyArray::from_f32(vm, &vals)
+        }
     }
 
     impl Constructor for PyMask {
@@ -425,6 +453,7 @@ pub mod pygame_ozz {
                 table_owned.iter().map(|(s, w)| (s.as_str(), *w)).collect();
             let spec = ozz::MaskSpec {
                 names: &name_refs,
+                indices: &[],
                 feather,
                 table: &table,
                 default,
@@ -600,6 +629,70 @@ pub mod pygame_ozz {
         #[pymethod]
         fn phase_at(&self, seconds: ArgIntoFloat) -> f32 {
             self.inner.borrow().phase_at(seconds.into_float() as f32)
+        }
+
+        /// advance(dt) -> float：推进内部时间并返回相位（速度用 set_speed 设）
+        #[pymethod]
+        fn advance(&self, dt: ArgIntoFloat) -> f32 {
+            self.inner.borrow_mut().advance(dt.into_float() as f32)
+        }
+
+        /// advance_by(dt, speed) -> float：本次用指定倍率，不改 speed 字段
+        #[pymethod]
+        fn advance_by(&self, dt: ArgIntoFloat, speed: ArgIntoFloat) -> f32 {
+            self.inner
+                .borrow_mut()
+                .advance_by(dt.into_float() as f32, speed.into_float() as f32)
+        }
+
+        /// time() -> float：当前内部时间（秒，已按 loop/clamp 归一）
+        #[pymethod]
+        fn time(&self) -> f32 {
+            self.inner.borrow().time()
+        }
+
+        /// phase() -> float：当前相位
+        #[pymethod]
+        fn phase(&self) -> f32 {
+            self.inner.borrow().phase()
+        }
+
+        /// seek(seconds)
+        #[pymethod]
+        fn seek(&self, seconds: ArgIntoFloat) {
+            self.inner.borrow_mut().seek(seconds.into_float() as f32);
+        }
+
+        /// seek_phase(phase)
+        #[pymethod]
+        fn seek_phase(&self, phase: ArgIntoFloat) {
+            self.inner
+                .borrow_mut()
+                .seek_phase(phase.into_float() as f32);
+        }
+
+        #[pymethod]
+        fn speed(&self) -> f32 {
+            self.inner.borrow().speed()
+        }
+
+        #[pymethod]
+        fn set_speed(&self, speed: ArgIntoFloat) {
+            self.inner
+                .borrow_mut()
+                .set_speed(speed.into_float() as f32);
+        }
+
+        /// finished() -> bool：非循环播完为真，循环恒假
+        #[pymethod]
+        fn finished(&self) -> bool {
+            self.inner.borrow().finished()
+        }
+
+        /// reset()：回到起点（speed 保留）
+        #[pymethod]
+        fn reset(&self) {
+            self.inner.borrow_mut().reset();
         }
     }
 
