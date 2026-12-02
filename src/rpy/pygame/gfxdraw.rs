@@ -980,35 +980,46 @@ use std::cell::Cell;
         ///（center=[x,y,z]；right/up 朝向向量；size=[w,h]；透视段相机
         /// 消费）。
         #[pyfunction]
-        fn gen_plane(center: Vec<f32>, right: Vec<f32>, up: Vec<f32>, size: Vec<f32>, vm: &VirtualMachine) -> PyResult<PyVertexBuf> {
+        fn gen_plane(center: Vec<ArgIntoFloat>, right: Vec<ArgIntoFloat>, up: Vec<ArgIntoFloat>, size: Vec<ArgIntoFloat>, vm: &VirtualMachine) -> PyResult<PyVertexBuf> {
+            let (center, right, up, size) = (
+                ArgIntoFloat::vec_into_f64(center),
+                ArgIntoFloat::vec_into_f64(right),
+                ArgIntoFloat::vec_into_f64(up),
+                ArgIntoFloat::vec_into_f64(size),
+            );
             if center.len() < 3 || right.len() < 3 || up.len() < 3 || size.len() < 2 {
                 return Err(vm.new_type_error("gen_plane(center[3], right[3], up[3], size[2])"));
             }
             Ok(shape_to_buf(starfish_gfx::prim::plane(
-                glam::vec3(center[0], center[1], center[2]),
-                glam::vec3(right[0], right[1], right[2]),
-                glam::vec3(up[0], up[1], up[2]),
-                glam::vec2(size[0], size[1]),
+                glam::vec3(center[0] as f32, center[1] as f32, center[2] as f32),
+                glam::vec3(right[0] as f32, right[1] as f32, right[2] as f32),
+                glam::vec3(up[0] as f32, up[1] as f32, up[2] as f32),
+                glam::vec2(size[0] as f32, size[1] as f32),
             )))
         }
 
         /// gen_box(min, max) -> VertexBuf：轴对齐盒（min=[x,y,z] / max=
         /// [x,y,z] 对角点；透视段相机消费）。
         #[pyfunction]
-        fn gen_box(min: Vec<f32>, max: Vec<f32>, vm: &VirtualMachine) -> PyResult<PyVertexBuf> {
+        fn gen_box(min: Vec<ArgIntoFloat>, max: Vec<ArgIntoFloat>, vm: &VirtualMachine) -> PyResult<PyVertexBuf> {
+            let (min, max) = (
+                ArgIntoFloat::vec_into_f64(min),
+                ArgIntoFloat::vec_into_f64(max),
+            );
             if min.len() < 3 || max.len() < 3 {
                 return Err(vm.new_type_error("gen_box(min[3], max[3])"));
             }
             Ok(shape_to_buf(starfish_gfx::prim::box3(
-                glam::vec3(min[0], min[1], min[2]),
-                glam::vec3(max[0], max[1], max[2]),
+                glam::vec3(min[0] as f32, min[1] as f32, min[2] as f32),
+                glam::vec3(max[0] as f32, max[1] as f32, max[2] as f32),
             )))
         }
 
         /// gen_polygon3d(points) -> VertexBuf：3D 多边形板（扁平
         /// [x,y,z × N]；Newell 法稳健基三角化；透视段相机消费）。
         #[pyfunction]
-        fn gen_polygon3d(points: Vec<f32>, vm: &VirtualMachine) -> PyResult<PyVertexBuf> {
+        fn gen_polygon3d(points: Vec<ArgIntoFloat>, vm: &VirtualMachine) -> PyResult<PyVertexBuf> {
+            let points = ArgIntoFloat::vec_into_f64(points);
             if points.len() % 3 != 0 || points.len() < 9 {
                 return Err(vm.new_value_error(format!(
                     "gen_polygon3d 扁平长度须为 3 的倍数且至少 3 点，实际 {}",
@@ -1017,7 +1028,7 @@ use std::cell::Cell;
             }
             let pts: Vec<glam::Vec3> = points
                 .chunks_exact(3)
-                .map(|c| glam::vec3(c[0], c[1], c[2]))
+                .map(|c| glam::vec3(c[0] as f32, c[1] as f32, c[2] as f32))
                 .collect();
             Ok(shape_to_buf(starfish_gfx::prim::polygon3d(&pts)))
         }
@@ -1083,10 +1094,10 @@ use std::cell::Cell;
             transform: Option<PyRef<crate::rpy::pygame::math::math::PyMat4>>,
             /// UV 归一化 [u0,v0,u1,v1]
             #[pyarg(any, optional)]
-            src_rect: Option<Vec<f64>>,
-            /// 目标逻辑像素 [x,y,w,h]（与 transform 互斥）
+            src_rect: Option<Vec<ArgIntoFloat>>,
+            /// 目标逻辑像素 [x,y,w,h]（与 transform 互斥；int/float 均收）
             #[pyarg(any, optional)]
-            dst_rect: Option<Vec<f64>>,
+            dst_rect: Option<Vec<ArgIntoFloat>>,
             #[pyarg(any, optional)]
             tint: Option<SfColor>,
             /// 整体透明度（0..255；与 tint 的 a 分量相乘——不借 tint 传色
@@ -1142,7 +1153,7 @@ use std::cell::Cell;
                 color[3] *= (a / 255.0) as f32;
             }
             // src_rect：UV 归一化 [u0,v0,u1,v1]（None = 整张）
-            let uv = match &args.src_rect {
+            let uv = match args.src_rect {
                 Some(v) => {
                     if v.len() != 4 {
                         return Err(vm.new_value_error(format!(
@@ -1150,9 +1161,8 @@ use std::cell::Cell;
                             v.len()
                         )));
                     }
-                    [
-                        v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32,
-                    ]
+                    let f = ArgIntoFloat::vec_into_f64(v);
+                    [f[0] as f32, f[1] as f32, f[2] as f32, f[3] as f32]
                 }
                 None => [0.0, 0.0, 1.0, 1.0],
             };
@@ -1164,7 +1174,7 @@ use std::cell::Cell;
             ];
             // corners：transform → mat 变换中心锚 quad；dst_rect → SDL
             // 式拉伸（[x,y,w,h] 目标逻辑像素左下角）；全 None → 中心锚直绘
-            let corners: [[f32; 3]; 4] = match (&args.transform, &args.dst_rect) {
+            let corners: [[f32; 3]; 4] = match (&args.transform, args.dst_rect) {
                 (Some(m), _) => {
                     let m = m.0.get();
                     let c = |x: f32, y: f32| {
@@ -1180,8 +1190,8 @@ use std::cell::Cell;
                             d.len()
                         )));
                     }
-                    let (x, y, w, h) =
-                        (d[0] as f32, d[1] as f32, d[2] as f32, d[3] as f32);
+                    let f = ArgIntoFloat::vec_into_f64(d);
+                    let (x, y, w, h) = (f[0] as f32, f[1] as f32, f[2] as f32, f[3] as f32);
                     [
                         [x, y, 0.0],
                         [x + w, y, 0.0],
