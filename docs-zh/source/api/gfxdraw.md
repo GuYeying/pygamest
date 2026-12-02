@@ -217,6 +217,10 @@ Rust 内生成几何（顶点已带 uv/颜色槽位），返回 `VertexBuf`—�
 - `blend`：同 `draw_batch`（逐次管线状态）。剔除恒 `none`（quad 每次
   绘制 1-4 个，剔除收益趋零——无 `cull` kwarg，传了即 `TypeError`）。
 
+布局/着色/UV 的数值全在引擎侧 `DrawTarget::draw_surface_layout`
+（starfish-pygame），绑定层只剩「互斥检查 + 取值范围检查 + 类型转换」——
+同一套语义也能从 Rust 直接调，不经过 Python。
+
 ```python
 pygame.gfxdraw.draw_surface(t, sprites, src_rect=(0.5, 0.0, 1.0, 0.5),
                             dst_rect=(100, 80, 64, 64))
@@ -228,11 +232,15 @@ pygame.gfxdraw.draw_surface(t, panel, dst_rect=(0, 0, 320, 64), alpha=128)
 
 ## <span class="c-func">动画与外接管线插座</span>
 
-| 口 | 签名要点 |
-|---|---|
-| `draw_spine` | `draw_spine(f, skeleton, pages, transform=None)`——spine 命令流 → 网格上屏 |
-| `draw_ozz_quads` | `draw_ozz_quads(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, size=14.0, transform=None)`——ozz 关节盒体 |
-| `draw_ozz_bones` | `draw_ozz_bones(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, transform=None)`——骨架线（调试形态） |
+| 口 | 签名要点 | 几何/网格来源 |
+|---|---|---|
+| `draw_spine` | `draw_spine(f, skeleton, pages, transform=None)`——spine 命令流 → 网格上屏 | `pygame_spine::mesh_commands`（命令 → 扁平顶点 + 定位矩阵烘焙） |
+| `draw_ozz_quads` | `draw_ozz_quads(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, size=14.0, transform=None)`——ozz 关节盒体 | `pygame_ozz::render::joint_quads`（父子骨段定向 / 根方块 / 缩放居中） |
+| `draw_ozz_bones` | `draw_ozz_bones(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, transform=None)`——骨架线（调试形态） | `pygame_ozz::render::joint_bones`（父子段端点 + 像素整数化） |
+
+三个口在绑定层只做「取关节/骨骼世界位 → 调生成器 → 提交」，几何规则
+（朝向、取整、uv 翻转、矩阵施加位置）都在各自适配 crate 里，Rust 侧
+可直接复用同一份生成器。
 
 **`mesh` 口已删除**（2026-11-28——能力是自建管线路线的严格真子集：2D
 锁死、单一均匀色、状态不可控、零例案使用）。带贴图几何/特效/3D 网格

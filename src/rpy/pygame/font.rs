@@ -36,7 +36,7 @@ use std::cell::Cell;
             color: crate::rpy::args::SfColor,
             vm: &VirtualMachine,
         ) -> PyResult<()> {
-            use crate::rpy::pygame::gfxdraw::gfxdraw::{route, Target};
+            use crate::rpy::pygame::gfxdraw::gfxdraw::with_target;
             use starfish_pygame::render::DrawTarget;
             let t = text
                 .to_str()
@@ -46,15 +46,10 @@ use std::cell::Cell;
                 true,
                 [color.0[0], color.0[1], color.0[2], color.0[3]],
             );
-            match route(&f, vm)? {
-                Target::Surf(s) => DrawTarget::draw_surface_tf(
-                    &*s.surface, &rendered, model.0.get(), None),
-                Target::Active => bridge::with_session(vm, |t2| DrawTarget::draw_surface_tf(
-                    t2, &rendered, model.0.get(), None))?,
-                Target::Targets => bridge::with_mrt_session(vm, |t2| DrawTarget::draw_surface_tf(
-                    t2, &rendered, model.0.get(), None))?,
-            }
-            Ok(())
+            let m = model.0.get();
+            with_target!(f, vm, |t2| {
+                t2.draw_surface_tf(&rendered, m, None);
+            })
         }
 
         /// pygame.font.Font——payload = starfish Font（内含字形缓存 RefCell，

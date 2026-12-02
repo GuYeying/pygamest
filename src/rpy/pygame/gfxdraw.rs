@@ -20,7 +20,6 @@ use std::cell::Cell;
         use rustpython_vm::builtins::{PyStr, PyStrRef};
         use rustpython_vm::types::Constructor;
         use rustpython_derive::FromArgs;
-        use crate::rpy::bridge;
         use starfish_pygame::render::{DrawState, DrawTarget};
         use starfish_pygame::render::batch::BatchTopology;
         use rustpython_vm::{
@@ -58,53 +57,24 @@ use std::cell::Cell;
             rustpython_vm::function::OptionalArg::Present(m) => Some(m.0.get()),
             rustpython_vm::function::OptionalArg::Missing => None,
         };
-        fn draw_cmds<T: DrawTarget + ?Sized>(
-            t: &T,
-            cmds: &[pygame_spine::RenderCommand],
-            pages: &[std::sync::Arc<starfish_pygame::render::Surface>],
-            mat: Option<glam::Mat4>,
-        ) {
-            for c in cmds {
-                let Some(page) = pages.get(c.page) else {
-                    continue; // 图集页越界：跳过（数据面校验在 Python 侧）
-                };
-                let mut positions: Vec<f32> =
-                    c.positions.iter().flat_map(|p| [p.x, p.y]).collect();
-                if let Some(m) = mat {
-                    for p in positions.chunks_exact_mut(2) {
-                        let v = m * glam::Vec4::new(p[0], p[1], 0.0, 1.0);
-                        p[0] = v.x;
-                        p[1] = v.y;
-                    }
-                }
-                // chine uv = PNG 原生 top-down 域（v=0 图顶）——与引擎纹理
-                // 上传方向一致，直传零翻转
-                let uvs: Vec<f32> = c.uvs.clone();
-                let rgba = [c.color.r, c.color.g, c.color.b, c.color.a];
-                t.draw_mesh(page, &positions, &uvs, &c.triangles, rgba);
-            }
-        }
+        let meshes = pygame_spine::mesh_commands(&cmds, mat);
         let page_surfaces: Vec<std::sync::Arc<starfish_pygame::render::Surface>> =
             pages.iter().map(|p| p.surface.clone()).collect();
-        match route(&f, vm)? {
-            Target::Surf(s) => {
-                draw_cmds(&*s.surface, &cmds, &page_surfaces, mat);
-                Ok(())
+        with_target!(f, vm, |t| {
+            for m in &meshes {
+                // 图集页越界：跳过（数据面校验在 Python 侧）
+                let Some(page) = page_surfaces.get(m.page) else {
+                    continue;
+                };
+                t.draw_mesh(page, &m.positions, &m.uvs, &m.indices, m.color);
             }
-            Target::Active => bridge::with_session(vm, |t| {
-                draw_cmds(t, &cmds, &page_surfaces, mat);
-                Ok(())
-            })?,
-            Target::Targets => bridge::with_mrt_session(vm, |t| {
-                draw_cmds(t, &cmds, &page_surfaces, mat);
-                Ok(())
-            })?,
-        }
+        })
     }
 
     /// draw_ozz_quads(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, size=14.0)：
-    /// ozz 关节盒体动画渲染——每骨一个 quad（世界位 + x/y 基方向定向，
-    /// 单次 draw_mesh 纯色路径 None 纹理批量上屏——67 关节 = 单 draw）。
+    /// ozz 关节盒体动画渲染——盒体几何（父子骨段定向、根方块、缩放居中、
+    /// 定位矩阵）由 [`pygame_ozz::render::joint_quads`] 生成，这里只封
+    /// `VertexBuf` 走 gfx 形状管线（67 关节 = 单 draw）。
     #[cfg(feature = "ozz")]
     #[derive(FromArgs)]
     struct OzzQuadsArgs {
@@ -126,7 +96,8 @@ use std::cell::Cell;
     #[cfg(feature = "ozz")]
     #[pyfunction]
     fn draw_ozz_quads(f: PyObjectRef, args: OzzQuadsArgs, vm: &VirtualMachine) -> PyResult<()> {
-        use starfish_pygame::render::{BatchTopology, DrawTarget};
+        use starfish_gfx::{Cull, Geometry, ShapeVertex, Topology, VertexBuf};
+        use starfish_pygame::render::DrawTarget;
         let s = args.scale.map(|v| v.into_float() as f32).unwrap_or(1.0);
         let ox = args.cx.map(|v| v.into_float() as f32).unwrap_or(0.0);
         let oy = args.cy.map(|v| v.into_float() as f32).unwrap_or(0.0);
@@ -146,86 +117,43 @@ use std::cell::Cell;
             flat.chunks_exact(2).map(|c| (c[0], c[1])).collect::<Vec<_>>()
         };
         let parents = args.skel.inner.joint_parents();
-        // 盒体沿"父→关节"骨段方向定向（关节自身基向量随动画旋转剧烈，
-        // 骨段方向才是可读的肢体朝向）；根关节画小方块。
-        let mut positions: Vec<f32> = Vec::with_capacity(pos.len() * 8);
-        let mut uvs: Vec<f32> = Vec::with_capacity(pos.len() * 8);
-        let mut indices: Vec<u16> = Vec::with_capacity(pos.len() * 6);
-        let pt = |i: usize| -> (f32, f32) {
-            let (x, y) = pos[i];
-            (x * s + ox, y * s + oy)
-        };
-        for (i, parent) in parents.iter().enumerate() {
-            let (jx, jy) = pt(i);
-            let corners: [(f32, f32); 4] = if *parent >= 0 {
-                let Some(ppos) = pos.get(*parent as usize) else {
-                    continue;
-                };
-                let (px_, py_) = pt(*parent as usize);
-                let (dx, dy) = (jx - px_, jy - py_);
-                let len = (dx * dx + dy * dy).sqrt().max(1e-6);
-                let (dx, dy) = (dx / len, dy / len);
-                let (per_x, per_y) = (-dy, dx);
-                [
-                    (jx + per_x * hw, jy + per_y * hw),
-                    (jx - per_x * hw, jy - per_y * hw),
-                    (px_ - per_x * hw, py_ - per_y * hw),
-                    (px_ + per_x * hw, py_ + per_y * hw),
-                ]
-            } else {
-                [
-                    (jx - hw, jy - hw),
-                    (jx + hw, jy - hw),
-                    (jx + hw, jy + hw),
-                    (jx - hw, jy + hw),
-                ]
-            };
-            for (cx0, cy0) in corners {
-                positions.push(cx0);
-                positions.push(cy0);
-            }
-            uvs.extend_from_slice(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]);
-            let b = i as u16 * 4;
-            indices.extend_from_slice(&[b, b + 1, b + 2, b + 2, b + 3, b]);
+        let mesh = pygame_ozz::render::joint_quads(
+            &pos,
+            &parents,
+            s,
+            (ox, oy),
+            hw,
+            args.transform.as_ref().map(|m| m.0.get()),
+        );
+        if mesh.count == 0 {
+            return Ok(());
         }
-        fn draw_quads<T: DrawTarget + ?Sized>(
-            t: &T,
-            positions: &[f32],
-            uvs: &[f32],
-            indices: &[u16],
-            white: &starfish_pygame::render::Surface,
-        ) {
-            t.draw_mesh(white, positions, uvs, indices, [1.0, 0.85, 0.45, 0.92]);
-        }
-        let white_q = starfish_pygame::render::Surface::from_rgba8((1, 1), &[255, 255, 255, 255]);
-        // 定位变换 CPU 烘（生成后统一——仿射 xy，z=0）
-        if let Some(m) = &args.transform {
-            let mat = m.0.get();
-            for p in positions.chunks_exact_mut(2) {
-                let v = mat * glam::Vec4::new(p[0], p[1], 0.0, 1.0);
-                p[0] = v.x;
-                p[1] = v.y;
-            }
-        }
-        match route(&f, vm)? {
-            Target::Surf(s2) => {
-                draw_quads(&*s2.surface, &positions, &uvs, &indices, &white_q);
-                Ok(())
-            }
-            Target::Active => bridge::with_session(vm, |t| {
-                draw_quads(t, &positions, &uvs, &indices, &white_q);
-                Ok(())
-            })?,
-            Target::Targets => bridge::with_mrt_session(vm, |t| {
-                draw_quads(t, &positions, &uvs, &indices, &white_q);
-                Ok(())
-            })?,
-        }
+        // 调试色（固定值——骨骼可视化是调试层，不是美术资产）
+        let color = [1.0, 0.85, 0.45, 0.92];
+        let geometry = Geometry::indexed(
+            mesh.positions
+                .iter()
+                .map(|p| ShapeVertex::new(*p, color))
+                .collect(),
+            mesh.indices,
+        );
+        let gpu = starfish_pygame::render::gpu_info()
+            .ok_or_else(|| vm.new_runtime_error("GPU 未就绪（set_mode 之后才能绘制）"))?;
+        let buf = std::sync::Arc::new(VertexBuf::from_parts(
+            &gpu.access,
+            &geometry,
+            Topology::Triangles,
+            Cull::None,
+        ));
+        with_target!(f, vm, |t| {
+            t.push_vertex_buf(buf.clone(), None, false);
+        })
     }
-
     /// draw_ozz_bones(f, player, scale=1.0, cx=0.0, cy=0.0)：ozz 骨架骨骼
     /// 线渲染（父子世界位 xy × scale + 中心偏移——Auto2d 中心系直入；
-    /// ozz y 向上与引擎同构零翻转。蒙皮 mesh 面落地前的骨骼可视化形态）。
+    /// ozz y 向上与引擎同构零翻转）。段端点由
+    /// [`pygame_ozz::render::joint_bones`] 生成（含像素整数化与定位矩阵），
+    /// 这里逐段 `push_points(Lines)`。
     #[cfg(feature = "ozz")]
     #[derive(FromArgs)]
     struct OzzBonesArgs {
@@ -245,11 +173,10 @@ use std::cell::Cell;
     #[cfg(feature = "ozz")]
     #[pyfunction]
     fn draw_ozz_bones(f: PyObjectRef, args: OzzBonesArgs, vm: &VirtualMachine) -> PyResult<()> {
-        let (scale, cx, cy) = (args.scale, args.cx, args.cy);
-        use starfish_pygame::render::BatchTopology;
-        let s = scale.map(|v| v.into_float() as f32).unwrap_or(1.0);
-        let ox = cx.map(|v| v.into_float() as f32).unwrap_or(0.0);
-        let oy = cy.map(|v| v.into_float() as f32).unwrap_or(0.0);
+        use starfish_pygame::render::{BatchTopology, DrawTarget};
+        let s = args.scale.map(|v| v.into_float() as f32).unwrap_or(1.0);
+        let ox = args.cx.map(|v| v.into_float() as f32).unwrap_or(0.0);
+        let oy = args.cy.map(|v| v.into_float() as f32).unwrap_or(0.0);
         let pos = {
             let p = args.pose.inner.borrow();
             let flat = args
@@ -260,59 +187,23 @@ use std::cell::Cell;
             flat.chunks_exact(2).map(|c| (c[0], c[1])).collect::<Vec<_>>()
         };
         let parents = args.skel.inner.joint_parents();
-        fn draw_bones<T: starfish_pygame::render::DrawTarget + ?Sized>(
-            t: &T,
-            pos: &[(f32, f32)],
-            parents: &[i16],
-            s: f32,
-            ox: f32,
-            oy: f32,
-            mat: Option<glam::Mat4>,
-        ) {
-            let px = |x: f32| (x * s + ox) as i32;
-            let py = |y: f32| (y * s + oy) as i32;
-            for (i, parent) in parents.iter().enumerate() {
-                if *parent < 0 {
-                    continue; // 根关节无父
-                }
-                let Some(ppos) = pos.get(*parent as usize) else {
-                    continue;
-                };
-                let (jx, jy) = pos[i];
-                // 定位变换 CPU 烘（i32 化前 f32 域——取整抖动消除）
-                let seg = [
-                    (px(jx) as f32, py(jy) as f32),
-                    (px(ppos.0) as f32, py(ppos.1) as f32),
-                ];
-                let seg = match mat {
-                    Some(m) => seg.map(|(x, y)| {
-                        let v = m * glam::Vec4::new(x, y, 0.0, 1.0);
-                        (v.x, v.y)
-                    }),
-                    None => seg,
-                };
-                t.push_points(
-                    BatchTopology::Lines,
-                    None,
-                    &seg,
-                    [1.0, 0.9, 0.3, 1.0],
-                );
-            }
+        let segs = pygame_ozz::render::joint_bones(
+            &pos,
+            &parents,
+            s,
+            (ox, oy),
+            args.transform.as_ref().map(|m| m.0.get()),
+        );
+        if segs.is_empty() {
+            return Ok(());
         }
-        match route(&f, vm)? {
-            Target::Surf(s2) => {
-                draw_bones(&*s2.surface, &pos, &parents, s, ox, oy, args.transform.as_deref().map(|m| m.0.get()));
-                Ok(())
+        // 骨骼线色（固定值——调试层）
+        let color = [1.0, 0.9, 0.3, 1.0];
+        with_target!(f, vm, |t| {
+            for seg in &segs {
+                t.push_points(BatchTopology::Lines, None, seg, color);
             }
-            Target::Active => bridge::with_session(vm, |t| {
-                draw_bones(t, &pos, &parents, s, ox, oy, args.transform.as_deref().map(|m| m.0.get()));
-                Ok(())
-            })?,
-            Target::Targets => bridge::with_mrt_session(vm, |t| {
-                draw_bones(t, &pos, &parents, s, ox, oy, args.transform.as_deref().map(|m| m.0.get()));
-                Ok(())
-            })?,
-        }
+        })
     }
 
 
@@ -341,6 +232,31 @@ use std::cell::Cell;
             ))
         }
 
+        /// 在 gfxdraw 目标上执行一段绘制（Surface / 屏幕会话 / MRT 三分支收口）
+        ///
+        /// 用法：`with_target!(f, vm, |t| { t.set_camera(&cam); })`——`t` 在三个
+        /// 分支里分别是 `&Surface` 与 `&RenderPass<'static>`，由泛型自动适配
+        /// （都是 [`DrawTarget`](starfish_pygame::render::DrawTarget)）。
+        /// 闭包体内不做错误转换（会话缺失的错误由 with_session 统一报）。
+        macro_rules! with_target {
+            ($f:expr, $vm:expr, |$t:ident| $body:block) => {{
+                match crate::rpy::pygame::gfxdraw::gfxdraw::route(&$f, $vm)? {
+                    crate::rpy::pygame::gfxdraw::gfxdraw::Target::Surf(s) => {
+                        let $t = &*s.surface;
+                        $body;
+                    }
+                    crate::rpy::pygame::gfxdraw::gfxdraw::Target::Active => {
+                        crate::rpy::bridge::with_session($vm, |$t| { $body })?;
+                    }
+                    crate::rpy::pygame::gfxdraw::gfxdraw::Target::Targets => {
+                        crate::rpy::bridge::with_mrt_session($vm, |$t| { $body })?;
+                    }
+                }
+                Ok(())
+            }};
+        }
+        pub(crate) use with_target;
+
         // ── 渲染统一 draw 面：状态机口（相机/变换随 gfx 管线分域；
         // renderpass 作首参——与 SDL_gfx 签名同构，render 会话保持纯通道）──
 
@@ -354,33 +270,19 @@ use std::cell::Cell;
             camera: PyRef<crate::rpy::pygame::render::render::PyGameCamera>,
             vm: &VirtualMachine,
         ) -> PyResult<()> {
-            match route(&f, vm)? {
-                Target::Surf(s) => {
-                    s.surface
-                        .with_batch(|b| b.set_mvp(Some(camera.0.get().mvp())))
-                }
-                Target::Active => {
-                    let cam = camera.0.get();
-                    bridge::with_session(vm, |t| t.set_camera(&cam))?
-                }
-                Target::Targets => {
-                    let cam = camera.0.get();
-                    bridge::with_mrt_session(vm, |t| t.set_camera(&cam))?
-                }
-            }
-            Ok(())
+            let cam = camera.0.get();
+            with_target!(f, vm, |t| {
+                t.set_camera(&cam);
+            })
         }
 
         /// clear_camera(f)：清除会话相机覆盖（回按目标尺寸正交——
         /// 2026-11-12 改名：隐式兜底已退役，"clear" 才是实义）
         #[pyfunction]
         fn clear_camera(f: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
-            match route(&f, vm)? {
-                Target::Surf(s) => s.surface.with_batch(|b| b.reset_mvp()),
-                Target::Active => bridge::with_session(vm, |t| t.clear_camera())?,
-                Target::Targets => bridge::with_mrt_session(vm, |t| t.clear_camera())?,
-            }
-            Ok(())
+            with_target!(f, vm, |t| {
+                t.clear_camera();
+            })
         }
 
         // ── set_transform / reset_transform 已删除（2026-11-28 彻底剔除
@@ -787,21 +689,10 @@ use std::cell::Cell;
                 b.push_vertex_buf(arc, Some(state.blend), wireframe);
                 b.set_depth(prev);
             };
-            match route(f, vm)? {
-                Target::Surf(s) => {
-                    let c = color.unwrap_or_else(|| s.surface.current_draw_color());
-                    s.surface.with_batch(|b| push(b, c));
-                }
-                Target::Active => bridge::with_session(vm, |t| {
-                    let c = color.unwrap_or_else(|| t.current_draw_color());
-                    t.with_batch(|b| push(b, c));
-                })?,
-                Target::Targets => bridge::with_mrt_session(vm, |t| {
-                    let c = color.unwrap_or_else(|| t.current_draw_color());
-                    t.with_batch(|b| push(b, c));
-                })?,
-            }
-            Ok(())
+            with_target!(f, vm, |t| {
+                let c = color.unwrap_or_else(|| t.current_draw_color());
+                t.with_batch(|b| push(b, c));
+            })
         }
 
 
@@ -1199,39 +1090,23 @@ use std::cell::Cell;
                     "draw_surface：transform 与 dst_rect 互斥（同给）",
                 ));
             }
-            let src = &args.src;
-            src.surface.flush();
-            let (sw, sh) = src.surface.size32();
-            let (hw, hh) = (sw * 0.5, sh * 0.5);
-            let tint = args.tint.map(|c| c.0).map(|px| {
-                [
-                    px[0] as f32 / 255.0,
-                    px[1] as f32 / 255.0,
-                    px[2] as f32 / 255.0,
-                    px[3] as f32 / 255.0,
-                ]
-            });
-            let mut color = src.surface.blit_tint();
-            if let Some(t) = tint {
-                color = [
-                    color[0] * t[0],
-                    color[1] * t[1],
-                    color[2] * t[2],
-                    color[3] * t[3],
-                ];
-            }
-            // 整体透明度（与 tint 独立；alpha 混合档下 = 最终不透明度）
-            if let Some(a) = args.alpha {
-                let a = a.into_float();
-                if !(0.0..=255.0).contains(&a) {
-                    return Err(vm.new_value_error(format!(
-                        "draw_surface：alpha 须在 0..255，实际 {a}"
-                    )));
+            let tint = match args.tint {
+                Some(c) => Some(c.0.map(|px| px as f32 / 255.0)),
+                None => None,
+            };
+            let alpha = match args.alpha {
+                Some(a) => {
+                    let a = a.into_float();
+                    if !(0.0..=255.0).contains(&a) {
+                        return Err(vm.new_value_error(format!(
+                            "draw_surface：alpha 须在 0..255，实际 {a}"
+                        )));
+                    }
+                    Some(a as f32)
                 }
-                color[3] *= (a / 255.0) as f32;
-            }
-            // src_rect：UV 归一化 [u0,v0,u1,v1]（None = 整张）
-            let uv = match args.src_rect {
+                None => None,
+            };
+            let src_rect = match args.src_rect {
                 Some(v) => {
                     if v.len() != 4 {
                         return Err(vm.new_value_error(format!(
@@ -1240,28 +1115,12 @@ use std::cell::Cell;
                         )));
                     }
                     let f = ArgIntoFloat::vec_into_f64(v);
-                    [f[0] as f32, f[1] as f32, f[2] as f32, f[3] as f32]
+                    Some([f[0] as f32, f[1] as f32, f[2] as f32, f[3] as f32])
                 }
-                None => [0.0, 0.0, 1.0, 1.0],
+                None => None,
             };
-            let uvs = [
-                [uv[0], uv[1]],
-                [uv[2], uv[1]],
-                [uv[2], uv[3]],
-                [uv[0], uv[3]],
-            ];
-            // corners：transform → mat 变换中心锚 quad；dst_rect → SDL
-            // 式拉伸（[x,y,w,h] 目标逻辑像素左下角）；全 None → 中心锚直绘
-            let corners: [[f32; 3]; 4] = match (&args.transform, args.dst_rect) {
-                (Some(m), _) => {
-                    let m = m.0.get();
-                    let c = |x: f32, y: f32| {
-                        let p = m.transform_point3(glam::Vec3::new(x, y, 0.0));
-                        [p.x, p.y, p.z]
-                    };
-                    [c(-hw, -hh), c(hw, -hh), c(hw, hh), c(-hw, hh)]
-                }
-                (_, Some(d)) => {
+            let dst_rect = match args.dst_rect {
+                Some(d) => {
                     if d.len() != 4 {
                         return Err(vm.new_value_error(format!(
                             "dst_rect 长度须为 4（x,y,w,h），实际 {}",
@@ -1269,46 +1128,15 @@ use std::cell::Cell;
                         )));
                     }
                     let f = ArgIntoFloat::vec_into_f64(d);
-                    let (x, y, w, h) = (f[0] as f32, f[1] as f32, f[2] as f32, f[3] as f32);
-                    [
-                        [x, y, 0.0],
-                        [x + w, y, 0.0],
-                        [x + w, y + h, 0.0],
-                        [x, y + h, 0.0],
-                    ]
+                    Some([f[0] as f32, f[1] as f32, f[2] as f32, f[3] as f32])
                 }
-                _ => [
-                    [-hw, -hh, 0.0],
-                    [hw, -hh, 0.0],
-                    [hw, hh, 0.0],
-                    [-hw, hh, 0.0],
-                ],
+                None => None,
             };
-            // 三路由统一进 batch（同一 material 管线族——直绘 = 中心锚
-            // quad 特例；mat/dst 已在 corners 生成端 CPU 烘）
-            fn draw_quad<T: starfish_pygame::render::DrawTarget + ?Sized>(
-                t: &T,
-                corners: [[f32; 3]; 4],
-                uvs: [[f32; 2]; 4],
-                color: [f32; 4],
-                tex: &starfish_pygame::render::Texture,
-                state: DrawState,
-            ) {
-                t.with_batch(|b| {
-                    b.push_quad_corners_3d_state(corners, uvs, color, Some(tex), state, false);
-                });
-            }
-            let tex = src.surface.texture().clone();
-            match route(&args.f, vm)? {
-                Target::Surf(s) => draw_quad(&*s.surface, corners, uvs, color, &tex, state),
-                Target::Active => bridge::with_session(vm, |t| {
-                    draw_quad(t, corners, uvs, color, &tex, state)
-                })?,
-                Target::Targets => bridge::with_mrt_session(vm, |t| {
-                    draw_quad(t, corners, uvs, color, &tex, state)
-                })?,
-            }
-            Ok(())
+            let transform = args.transform.as_ref().map(|m| m.0.get());
+            let src = args.src.surface.clone();
+            with_target!(args.f, vm, |t| {
+                t.draw_surface_layout(&src, transform, src_rect, dst_rect, tint, alpha, state);
+            })
         }
 
         // ── 3D 形状直调口已删（2026-11-27 用户定夺：只留一条通道）──
