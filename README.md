@@ -128,7 +128,7 @@ async def main():
 
         clock.tick(60)
         pygame.display.flip()
-        await pygame.next_frame()           # 帧桥：跨平台统一挂起点
+        await pygame.tasks.yield_now()           # 帧桥：跨平台统一挂起点
 ```
 
 与 pygame 心智一致，只有三处"新"：
