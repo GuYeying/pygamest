@@ -491,6 +491,16 @@ pub mod pygame_modelparse {
             set("groups", vm.ctx.new_list(groups).into())?;
             set("materials", vm.ctx.new_int(m.materials.len() as i64).into())?;
             set("bones", bone_list(&m, vm)?)?;
+            // 全骨逆绑定：顶点已经展平到场景空间，静止世界矩阵求逆就是能在
+            // 绑定姿态下把骨矩阵压回单位阵的那一份。skins() 因为关节数和
+            // 展平骨架对不上会被整副跳过，蒙皮着色器就靠这里的数据。
+            let mut ibm: Vec<f32> = Vec::with_capacity(m.skeleton.len() * 16);
+            for b in m.skeleton.iter() {
+                ibm.extend_from_slice(
+                    &glam::Mat4::from_cols_array(&b.matrix).inverse().to_cols_array(),
+                );
+            }
+            set("inverse_bind", floats(vm, ibm.iter()))?;
             Ok(d.into())
         }
 
