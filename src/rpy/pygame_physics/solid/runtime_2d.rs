@@ -3494,8 +3494,8 @@ impl PyDebugLinesRenderer {
     /// ——米世界系任意相机矩阵（如 game_camera_ortho 的 mvp()），与主
     /// 管线同矩阵绝对对齐；优先级最高覆盖 follow_global——每帧
     /// set_mvp = 每帧跟随）。v3.1：ppm 正交兜底退役（旧第三态 = 米域
-    /// 隐式兜底，与"无相机 = NDC"定约矛盾——未 set_mvp 时 =
-    /// follow_global 读 Screen.camera，None 相机 = NDC）。
+    /// 隐式兜底，与"无相机 = NDC"定约矛盾——未 set_mvp 时恒为
+    /// present_fit × Camera::ndc_mvp，2026-12-03 会话相机退役）。
     #[pymethod]
     fn set_mvp(&self, m: PyRef<crate::rpy::pygame::math::math::PyMat4>) {
         *self.explicit_mvp.borrow_mut() = Some((*m).clone());
@@ -3505,10 +3505,10 @@ impl PyDebugLinesRenderer {
     }
 
     /// follow_global_camera(enable=True)：切全局相机跟随（渲染架构
-    /// 批次 B）——draw 前同步引擎全局 MVP（`pygame.render.set_camera`
-    /// 一处设置、全体生效）。注意 2D 调试线世界坐标为米：Auto2d 全局
-    /// 相机按像素正交，米坐标直入会过小——跟随时请配 Manual 相机
-    /// （set_camera 时按 ppm 计入视图矩阵）。再调 set_camera 即解除。
+    /// 批次 B）——draw 前同步引擎呈现 MVP（present_fit ×
+    /// Camera::ndc_mvp；2026-12-03 会话相机退役后即恒缺省域）。
+    /// 注意 2D 调试线世界坐标为米：缺省像素域会让米坐标过小——请用
+    /// set_mvp 显式给米域矩阵。再调 set_mvp 即接管。
     #[pymethod]
     fn follow_global_camera(&self, enable: rustpython_vm::function::OptionalOption<bool>) {
         // OptionalOption 坑族根修（2026-11-24）——见 pygame/time.rs tick 注
@@ -3555,9 +3555,9 @@ pub(crate) fn draw_debug(
         sink,
         samples,
         size,
-        // 全局跟随 MVP 与主绘制同一映射（present_mvp：逻辑画布域相机 +
-        // letterbox 拟合统一组合——Auto 恒等、Manual 不再物理域双映射）
-        screen.present_mvp().to_cols_array_2d(),
+        // 全局跟随 MVP 与主绘制同一映射（Screen 无会话相机 2026-12-03 →
+        // NDC 恒等；letterbox 拟合由下方 fit 因子承担）
+        starfish_pygame::camera::Camera::ndc_mvp().to_cols_array_2d(),
         // 显式 MVP 的组合因子（主管线 write_camera_mvp 同款——present
         // 拟合 × 脚本相机；显式矩阵须与 cam_buf 同组合才同域）
         screen.present_fit().to_cols_array_2d(),
@@ -3654,9 +3654,9 @@ fn draw_debug_generic(
         };
         let st = &mut slot.1;
         // 相机单路径（v3.1 全显式收敛）：explicit set_mvp 优先，否则
-        // 恒跟随 present_fit × present_mvp（读 Screen.camera——None 相
-        // 机 = NDC 恒等；ppm 正交兜底/follow_global 标志均退役——无
-        // 例外面，每帧现算天然跟随相机变化）
+        // 恒跟随 present_fit × follow_mvp（2026-12-03 会话相机退役后
+        // follow_mvp = Camera::ndc_mvp；ppm 正交兜底/follow_global 标志
+        // 均退役——无例外面，每帧现算天然跟随相机变化）
         let composed = match explicit_camera {
             Some(arr) => glam::Mat4::from_cols_array_2d(&arr),
             None => glam::Mat4::from_cols_array_2d(&present_fit)

@@ -13,11 +13,11 @@
 - **中心原点、y 轴向上**——正交相机的视野为
   `(-w/2, -h/2) .. (w/2, h/2)`，与 3D 透视相机、物理米制系三方同构；
   鼠标 / 触摸 / 事件坐标由引擎统一换算到中心系
-- 一切图元的位置 = `present_fit × 相机.mvp()`——相机构造用
-  [game_camera_ortho / game_camera_perspective](#gamecamera-正交与透视相机)
-- 未显式 `screen.set_camera()` 时走 NDC 恒等域——自定义管线顶点直接
-  按 NDC 坐标写（错位显眼，便于诊断）；[pygame.gfxdraw](gfxdraw.md)
-  的几何也吃这个默认域（像素坐标要先声明正交相机）
+- 一切图元的位置 = `相机.mvp() × transform`——相机构造用
+  [game_camera_ortho / game_camera_perspective](#gamecamera-正交与透视相机)，
+  作为**逐次绘制的 `camera=` 参数**传入 [pygame.gfxdraw](gfxdraw.md)
+- 不传 `camera` 时 = 像素正交（按目标逻辑尺寸，中心原点 y 向上），
+  像素坐标直接可用；**会话级 `screen.set_camera` 已于 2026-12-03 删除**
 - 自建管线（`raw_render`）**引擎不做相机兜底**——相机 buffer 由脚本
   全权管理（同帧多个 raw 会话须各持独立 buffer）
 
@@ -62,7 +62,7 @@ wgpu 裸对象（Device / Queue / Buffer / TextureView）不出 Python 界——
 ```python
 screen = pygame.display.set_mode((800, 600), pygame.display.FULLSCREEN)
 lw, lh = screen.get_size()
-screen.set_camera(pygame.render.game_camera_ortho(lw, lh, lw, lh))
+cam = pygame.render.game_camera_ortho(lw, lh, lw, lh)   # 逐次绘制传 camera=cam
 ```
 
 #### <span class="c-func">game_camera_perspective(fov_deg, lw, lh, pw, ph, near, far) -> GameCamera</span>
@@ -177,23 +177,23 @@ MSAA 样本数。
 (gamecamera-正交与透视相机)=
 ### <span class="c-class">GameCamera —— letterbox 内聚相机</span>
 
-**显式传入，杜绝兜底**（2026-11 定约）——`screen.set_camera(cam)` 的
-实参类型；直呼不可实例化，经 `game_camera_ortho` /
-`game_camera_perspective` 构造。内部三合一：投影（ortho / perspective）
-× 视图 × letterbox 适配，`mvp()` 为唯一上传量（NDC 域拟合 × projection
-× view），同时承载逻辑 ↔ 物理坐标映射与裁剪区换算。设置后
-`refresh_camera`（set_mode / resize 自动重建）不再覆盖——显式优先于
-自动；物理视口变化走 `.resized(pw, ph)` 重算 letterbox。
+**显式传入，杜绝兜底**（2026-11 定约，2026-12-03 收紧为 per-call）——
+作为绘制 API 的 `camera=` 实参逐次传入；直呼不可实例化，经
+`game_camera_ortho` / `game_camera_perspective` 构造。内部三合一：
+投影（ortho / perspective）× 视图 × letterbox 适配，`mvp()` 为唯一
+上传量（NDC 域拟合 × projection × view），同时承载逻辑 ↔ 物理坐标映射
+与裁剪区换算。物理视口变化走 `.resized(pw, ph)` 重算 letterbox。
 
 **[物理面对账]**（2026-11-11 手机实证定约）构造入参的 pw/ph 只是
-设计意图（桌面恰好等于窗口尺寸）——`screen.set_camera` 时引擎以
+设计意图（桌面恰好等于窗口尺寸）——`resized()` / 目标换面时以
 **当前物理表面**重算 letterbox（投影/视图/逻辑面不动）。跨设备
 （手机物理面 ≠ 桌面 800×600）不重对账 = fit_ndc 恒等映射 = 内容拉伸
 满屏、letterbox 失效；对账后脚本零设备知识即可移植。
 
 ```python
 cam = pygame.render.game_camera_perspective(58.0, 800, 600, 800, 600, 0.1, 300.0)
-screen.set_camera(cam)
+with screen.render_depth() as rt:
+    pygame.gfxdraw.draw_batch(rt, buf, transform=spin, camera=cam)
 ```
 
 ##### <span class="c-func">with_view(view) -> GameCamera</span>

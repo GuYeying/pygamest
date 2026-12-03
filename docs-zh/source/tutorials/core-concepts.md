@@ -27,16 +27,16 @@ pygame.gfxdraw.draw_batch(
 
 `wireframe=True` / `blend="additive"` 同一个位置给——都是一次性的。
 
-## 相机三层级
+## 相机：per-call 参数
 
-| 层级 | 入口 | 说明 |
+| 形态 | 入口 | 说明 |
 |---|---|---|
-| 全局显式 | `screen.set_camera(GameCamera)` | 全局唯一相机；物理面对账（跨设备可移植） |
-| 段级 | `pygame.gfxdraw.set_camera(f, GameCamera)` | 会话内分段；`clear_camera` 清除 |
+| 像素正交（缺省） | 不传 `camera` | 按目标逻辑尺寸、中心原点 y 向上；像素坐标直用 |
+| 显式相机 | `draw_batch(..., camera=cam)` | 逐个绘制调用传入（`draw_surface` / `draw_spine` / `draw_ozz_*` 同） |
 
-两层都收 `GameCamera`（letterbox 内聚——MVP / 坐标映射 / 裁剪同一
-事实源）。**不设相机 = 裸 NDC 直通**（`[-1, 1]`），像素坐标要显式
-`game_camera_ortho(lw, lh, lw, lh)`。
+相机是**值对象**（`GameCamera`，letterbox 内聚——MVP / 坐标映射 / 裁剪
+同一事实源）。会话级 `screen.set_camera` / `gfxdraw.set_camera` /
+`clear_camera` 已于 2026-12-03 全部删除（隐藏状态 = 静默漂移）。
 
 ## 异步资源三线
 

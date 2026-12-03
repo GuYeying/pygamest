@@ -156,19 +156,19 @@ with screen.render() as r:
         transform=pygame.math.mat4_translation(60, 35, 0))   # 中心锚摆位
 ```
 
-#### set_camera(cam)
+#### ~~set_camera(cam)~~ 已删除
 
-设置渲染相机（世界 → 画布）。相机由
-`pygame.render.game_camera_ortho()` / `game_camera_perspective()`
-构造。一次设置后跨会话与窗口缩放缓存。
-
-**不设相机 = 裸 NDC 直通**（`[-1, 1]` 单位方框，喂像素坐标会整屏铺满）；
-要像素/中心系画面请显式设 `game_camera_ortho(lw, lh, lw, lh)`。
+会话级相机状态机 2026-12-03 退役——相机改为**绘制参数**，逐次传给
+`pygame.gfxdraw.draw_batch(f, buf, camera=cam)` 等绘制 API；不传 =
+像素正交（中心原点、y 向上，按逻辑尺寸）。详见
+[pygame.gfxdraw](gfxdraw.md) 的「相机参数」节。
 
 ```python
 cam = pygame.render.game_camera_perspective(
     58.0, 800, 600, 800, 600, 0.1, 300.0)
-screen.set_camera(cam)
+with screen.render_depth() as r:
+    pygame.gfxdraw.draw_batch(r, buf, transform=spin, camera=cam)   # 3D
+    pygame.gfxdraw.draw_surface(r, hud, transform=pos)             # 2D HUD
 ```
 
 #### get_size() -> (width, height)

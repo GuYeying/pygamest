@@ -435,25 +435,6 @@ pub mod pygame {
             crate::rpy::pygame::render::render::raw_compute_session(vm)
         }
 
-        /// set_camera(cam)：显式设置渲染相机（域分层 v3——唯一域切换
-        /// 口，一次设置跨会话/resize/换画布缓存；未显式 = NDC 恒等
-        /// 默认域）。**物理面对账回写**：脚本 cam 对象同步引擎侧状态
-        ///（mvp() 消费全链自动同域）。
-        #[pymethod]
-        fn set_camera(
-            &self,
-            cam: PyRef<crate::rpy::pygame::render::render::PyGameCamera>,
-            vm: &VirtualMachine,
-        ) -> PyResult<()> {
-            let _ = vm;
-            let screen = starfish_pygame::display::get_screen_id(&self.id);
-            screen.set_game_camera(cam.0.get());
-            if let Some(synced) = screen.get_camera() {
-                cam.0.set(synced);
-            }
-            Ok(())
-        }
-
         /// get_size() -> (w, h)：当前窗口/渲染表面尺寸（Web 响应式
         /// canvas 下跟随页面布局变化——脚本查询用）
         #[pymethod]
@@ -471,8 +452,8 @@ pub mod pygame {
 
         /// render_depth() -> Session：**深度会话**（绘制走深度测试管线，
         /// 深度缓冲随 base 帧清屏清 1.0——3D 内容 / 2.5D 遮挡；绘制 API
-        /// 与普通会话一致，重叠图元按深度判定而非画家序；相机 v1 为
-        /// 正交缺省，会话面 `set_camera` 随 3D 批次开放）。槽位与普通
+        /// 与普通会话一致，重叠图元按深度判定而非画家序；相机 per-call
+        /// 传 `camera=`，缺省像素正交）。槽位与普通
         /// Screen 会话共用——开启即替换，`with` 块收口照常打包。
         /// （主屏深度恒开后与 render() 同形态——保留兼容）
         #[pymethod]

@@ -47,6 +47,9 @@ use std::cell::Cell;
         skeleton: PyRef<crate::rpy::pygame_spine::pygame_spine::PySpineSkeleton>,
         pages: Vec<PyRef<PySurface>>,
         transform: rustpython_vm::function::OptionalArg<PyRef<crate::rpy::pygame::math::math::PyMat4>>,
+        camera: rustpython_vm::function::OptionalArg<
+            PyRef<crate::rpy::pygame::render::render::PyGameCamera>,
+        >,
         vm: &VirtualMachine,
     ) -> PyResult<()> {
         use starfish_pygame::render::DrawTarget;
@@ -55,6 +58,10 @@ use std::cell::Cell;
         // 定位变换 CPU 烘（None = 恒等——spine 世界坐标仿射 xy）
         let mat = match transform {
             rustpython_vm::function::OptionalArg::Present(m) => Some(m.0.get()),
+            rustpython_vm::function::OptionalArg::Missing => None,
+        };
+        let cam = match camera {
+            rustpython_vm::function::OptionalArg::Present(c) => Some(c.0.get()),
             rustpython_vm::function::OptionalArg::Missing => None,
         };
         let meshes = pygame_spine::mesh_commands(&cmds, mat);
@@ -66,7 +73,7 @@ use std::cell::Cell;
                 let Some(page) = page_surfaces.get(m.page) else {
                     continue;
                 };
-                t.draw_mesh(page, &m.positions, &m.uvs, &m.indices, m.color);
+                t.draw_mesh(page, &m.positions, &m.uvs, &m.indices, m.color, cam.as_ref());
             }
         })
     }
@@ -91,6 +98,9 @@ use std::cell::Cell;
         /// 定位变换（None = 恒等——CPU 烘进 quad 顶点）
         #[pyarg(any, optional)]
         transform: Option<PyRef<crate::rpy::pygame::math::math::PyMat4>>,
+        /// 相机（None = 像素正交）
+        #[pyarg(any, optional)]
+        camera: Option<PyRef<crate::rpy::pygame::render::render::PyGameCamera>>,
     }
 
     #[cfg(feature = "ozz")]
@@ -145,8 +155,10 @@ use std::cell::Cell;
             Topology::Triangles,
             Cull::None,
         ));
+        let camera = args.camera.as_ref().map(|c| c.0.get());
         with_target!(f, vm, |t| {
-            t.push_vertex_buf(buf.clone(), None, false);
+            let mvp = t.draw_mvp(camera.as_ref());
+            t.with_batch(|b| b.push_vertex_buf(buf.clone(), None, false, mvp));
         })
     }
     /// draw_ozz_bones(f, player, scale=1.0, cx=0.0, cy=0.0)：ozz 骨架骨骼
@@ -168,6 +180,9 @@ use std::cell::Cell;
         /// 定位变换（None = 恒等——CPU 烘进线段坐标）
         #[pyarg(any, optional)]
         transform: Option<PyRef<crate::rpy::pygame::math::math::PyMat4>>,
+        /// 相机（None = 像素正交）
+        #[pyarg(any, optional)]
+        camera: Option<PyRef<crate::rpy::pygame::render::render::PyGameCamera>>,
     }
 
     #[cfg(feature = "ozz")]
@@ -199,9 +214,10 @@ use std::cell::Cell;
         }
         // 骨骼线色（固定值——调试层）
         let color = [1.0, 0.9, 0.3, 1.0];
+        let camera = args.camera.as_ref().map(|c| c.0.get());
         with_target!(f, vm, |t| {
             for seg in &segs {
-                t.push_points(BatchTopology::Lines, None, seg, color);
+                t.push_points(BatchTopology::Lines, None, seg, color, camera.as_ref());
             }
         })
     }
@@ -234,7 +250,7 @@ use std::cell::Cell;
 
         /// 在 gfxdraw 目标上执行一段绘制（Surface / 屏幕会话 / MRT 三分支收口）
         ///
-        /// 用法：`with_target!(f, vm, |t| { t.set_camera(&cam); })`——`t` 在三个
+        /// 用法：`with_target!(f, vm, |t| { t.draw_mvp(camera) });`——`t` 在三个
         /// 分支里分别是 `&Surface` 与 `&RenderPass<'static>`，由泛型自动适配
         /// （都是 [`DrawTarget`](starfish_pygame::render::DrawTarget)）。
         /// 闭包体内不做错误转换（会话缺失的错误由 with_session 统一报）。
@@ -257,33 +273,10 @@ use std::cell::Cell;
         }
         pub(crate) use with_target;
 
-        // ── 渲染统一 draw 面：状态机口（相机/变换随 gfx 管线分域；
-        // renderpass 作首参——与 SDL_gfx 签名同构，render 会话保持纯通道）──
-
-        /// set_camera(f, camera)：会话相机切换（后续 gfx 绘制进新段；
-        /// 仅本会话生效）。**域分层 v3**：收 PyGameCamera（唯一相机
-        /// 类型——PyCamera 已退役；构造 logical==physical 时 fit 恒等
-        /// = 纯投影，会话段数学不变）
-        #[pyfunction]
-        fn set_camera(
-            f: PyObjectRef,
-            camera: PyRef<crate::rpy::pygame::render::render::PyGameCamera>,
-            vm: &VirtualMachine,
-        ) -> PyResult<()> {
-            let cam = camera.0.get();
-            with_target!(f, vm, |t| {
-                t.set_camera(&cam);
-            })
-        }
-
-        /// clear_camera(f)：清除会话相机覆盖（回按目标尺寸正交——
-        /// 2026-11-12 改名：隐式兜底已退役，"clear" 才是实义）
-        #[pyfunction]
-        fn clear_camera(f: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
-            with_target!(f, vm, |t| {
-                t.clear_camera();
-            })
-        }
+        // ── 渲染统一 draw 面：相机 per-call（2026-12-03 会话状态机退役
+        //    ——set_camera / clear_camera 已删除：所有绘制 API 的
+        //    `camera=` kwarg 自包含，缺省 = 像素正交；与 set_transform
+        //    退役同款（隐藏会话状态 = 静默漂移陷阱）──
 
         // ── set_transform / reset_transform 已删除（2026-11-28 彻底剔除
         //    ——会话持久变换状态机退役：draw_* 全族 per-call transform=
@@ -674,6 +667,7 @@ use std::cell::Cell;
             color: Option<[f32; 4]>,
             state: DrawState,
             wireframe: bool,
+            camera: Option<&starfish_pygame::camera::Camera>,
         ) -> PyResult<()> {
             let depth = *buf.depth.borrow();
             // GPU 侧变体缓存要 access（同一 device；格式无关——只建 buffer）
@@ -682,16 +676,17 @@ use std::cell::Cell;
             })?;
             // transform / color 在 GPU 缓冲层烘焙（VertexBuf::variant），
             // 与旧 CPU 路径逐位同构；段级深度临时落到 batch 段，推完还原。
-            let push = |b: &mut starfish_pygame::render::batch::Batch, c: [f32; 4]| {
+            let push = |b: &mut starfish_pygame::render::batch::Batch, c: [f32; 4], mvp: glam::Mat4| {
                 let arc = buf.variant(&gpu.access, transform, c);
                 let prev = b.depth_snapshot();
                 b.set_depth(depth);
-                b.push_vertex_buf(arc, Some(state.blend), wireframe);
+                b.push_vertex_buf(arc, Some(state.blend), wireframe, mvp);
                 b.set_depth(prev);
             };
             with_target!(f, vm, |t| {
                 let c = color.unwrap_or_else(|| t.current_draw_color());
-                t.with_batch(|b| push(b, c));
+                let mvp = t.draw_mvp(camera);
+                t.with_batch(|b| push(b, c, mvp));
             })
         }
 
@@ -729,12 +724,16 @@ use std::cell::Cell;
             /// premultiplied、additive、multiply）
             #[pyarg(any, optional)]
             blend: Option<String>,
+            /// 相机（None = 像素正交——画布中心原点、y 向上；显式传
+            /// game_camera_* 构造的相机则按其投影×视图）
+            #[pyarg(any, optional)]
+            camera: Option<PyRef<crate::rpy::pygame::render::render::PyGameCamera>>,
         }
 
         /// draw_batch(f, data, transform=None, color=None, wireframe=None,
-        /// blend=None)：**顶点批绘制统一口**——拓扑与剔除约定随数据走
-        /// （VertexBuf 烤入 / buf.topology、buf.cull 覆写），变换/色/
-        /// 线框/混合参数自包含（本次调用独立，不落回会话状态）。
+        /// blend=None, camera=None)：**顶点批绘制统一口**——拓扑与剔除约定
+        /// 随数据走（VertexBuf 烤入 / buf.topology、buf.cull 覆写），变换/
+        /// 色/线框/混合/相机参数自包含（本次调用独立，不落回会话状态）。
         /// cull kwarg 已退役（2026-11-28——剔除与 VertexBuf 强绑定：
         /// 闭实体 gen_* 烤入 "back"，buf.cull 属性可覆写）。
         #[pyfunction]
@@ -745,8 +744,18 @@ use std::cell::Cell;
             let wireframe = args.wireframe.unwrap_or(false);
             let transform = args.transform.as_ref().map(|m| m.0.get());
             let color = args.color.as_ref().map(sf_color);
+            let camera = args.camera.as_ref().map(|c| c.0.get());
             // 唯一渲染路径：gfx 几何缓冲 → pygame 批的几何段（gfx 管线）
-            draw_stream_core(vm, &args.f, &args.data, transform, color, state, wireframe)
+            draw_stream_core(
+                vm,
+                &args.f,
+                &args.data,
+                transform,
+                color,
+                state,
+                wireframe,
+                camera.as_ref(),
+            )
         }
 
         // ── set_blend_mode / set_cull_mode 已删除（2026-11-28 用户定夺：
@@ -1076,6 +1085,10 @@ use std::cell::Cell;
             /// 混合档位（None = alpha）
             #[pyarg(any, optional)]
             blend: Option<String>,
+            /// 相机（None = 像素正交；transform=Some 时矩阵全权、相机
+            /// 仅作外层投影——仍按此参数走）
+            #[pyarg(any, optional)]
+            camera: Option<PyRef<crate::rpy::pygame::render::render::PyGameCamera>>,
         }
 
         #[pyfunction]
@@ -1133,9 +1146,19 @@ use std::cell::Cell;
                 None => None,
             };
             let transform = args.transform.as_ref().map(|m| m.0.get());
+            let camera = args.camera.as_ref().map(|c| c.0.get());
             let src = args.src.surface.clone();
             with_target!(args.f, vm, |t| {
-                t.draw_surface_layout(&src, transform, src_rect, dst_rect, tint, alpha, state);
+                t.draw_surface_layout(
+                    &src,
+                    transform,
+                    src_rect,
+                    dst_rect,
+                    tint,
+                    alpha,
+                    state,
+                    camera.as_ref(),
+                );
             })
         }
 

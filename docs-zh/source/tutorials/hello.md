@@ -47,7 +47,6 @@ async def main():
 颜色是**逐次绘制的参数**（`color=(r, g, b, a)`）——没有 `set_color`
 状态机了。
 
-**坐标域要先声明**：进入循环前调一次
-`screen.set_camera(pygame.render.game_camera_ortho(800, 600, 800, 600))`。
-不设相机 = 裸 NDC 直通（`[-1, 1]` 单位方框），上面 `gen_circle(80)`
-会整屏铺满。
+**像素坐标直接可用**：不传 `camera` 时绘制落在像素正交域（按目标逻辑
+尺寸），上面的 `gen_circle(80)` 就是 80 像素半径的圆。要 3D 透视就在
+每次绘制时传 `camera=cam`——没有全局/会话级相机状态。

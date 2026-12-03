@@ -364,8 +364,8 @@ for g in me["groups"]:                      # 一个 primitive 一组的绘制
   同域——不转的话纯色材质整体偏暗
 
 两个坑写在案例注释里，抄的时候注意：`quat_from_axis_angle` 收**角度**（度）；
-会话级 `set_camera` 会让 2D 层也走 3D 投影，画 HUD 前必须
-`pygame.gfxdraw.clear_camera(rt)`。
+3D 走 raw 管线自管相机，gfxdraw 只负责 HUD——HUD 不传 `camera` 即像素
+正交，不必再 `clear_camera`（会话级相机 2026-12-03 已删除）。
 
 按键 1-3 换模型、R 自转、T 贴图开关、ESC 退出；也可以
 `python render.py 1 0.78 still` 直接固定模型号 / 起始角 / 关自转，方便截图回归。

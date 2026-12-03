@@ -789,10 +789,11 @@ renderer.set_mvp(pygame.math.mat4_scale(2 * ppm / w, 2 * ppm / h, 1.0))
 
 ##### <span class="c-func">follow_global_camera(enable=True)</span>
 
-切全局相机跟随——draw 前同步引擎全局 MVP（`pygame.render.set_camera`
-一处设置、全体生效）。⚠️ 2D 调试线世界坐标是米、Auto2d 全局相机按
-像素正交，米坐标直入会小到看不见——跟随时请配 **Manual 相机**（按
-ppm 计入像素），再调 `set_mvp` 即解除跟随。
+切全局呈现跟随——draw 前同步引擎呈现 MVP（`present_fit ×
+Camera::ndc_mvp`；会话级相机 2026-12-03 退役后即恒缺省域）。⚠️ 2D 调试线
+世界坐标是米，缺省像素域下米坐标直入会小到看不见——请用 `set_mvp`
+显式给米域矩阵（`game_camera_ortho(10, 8, 800, 600).mvp()`），再调
+`set_mvp` 即接管。
 
 #### <span class="c-func">t.draw_debug(renderer, sink)</span>（会话方法）
 
@@ -801,8 +802,8 @@ ppm 计入像素），再调 `set_mvp` 即解除跟随。
 Surface = flush 收口 / 画中画物理动画）。每帧一次。**相机域两段式
 （2026-11-18 统一）**：显式 `set_mvp` 的矩阵 = world→画布（脚本侧
 `cam.mvp()` 域），叠加通道自动左乘 `present_fit`（画布→物理）——
-与主管线 write_camera_mvp / batch 段级同一两段组合，set_camera /
-旋转 / resize 全域一致不掉队。
+与主管线 write_camera_mvp / batch per-call 段同一两段组合，旋转 /
+resize 全域一致不掉队。
 
 ## <span class="c-class">3D 类面</span>
 

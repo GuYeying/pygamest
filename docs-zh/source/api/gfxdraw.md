@@ -9,15 +9,17 @@
 首参 `f` 是**渲染会话**（`with screen.render() as f` 的 `f`，
 或 Surface 会话）。
 
-[坐标域] **像素坐标要先声明相机**：`screen.set_camera(
-pygame.render.game_camera_ortho(w, h, w, h))`，或会话段级
-`pygame.gfxdraw.set_camera(f, cam)` / `clear_camera(f)`（回落像素正交）。
-未声明相机的 **Screen 会话 = NDC 直通**（裸管线域，`[-1, 1]` 单位方框
-——直接喂像素坐标会整屏铺满或飞出画面）；**Surface 会话恒像素正交**
-（逻辑 == 物理，无需相机）。
+[坐标域] **相机是 per-call 参数**：`camera=`（`pygame.render.
+game_camera_ortho` / `game_camera_perspective` 的产物）。不传 = 像素
+正交（中心原点、y 向上，按目标逻辑尺寸）——**所有目标同构**（Screen
+会话 / Surface / MRT 一致）。旧的会话级 `screen.set_camera` /
+`pygame.gfxdraw.set_camera` / `clear_camera` **已删除**（2026-12-03
+状态机退役：隐藏会话状态会静默漂移，与 `set_transform` 退役同款）。
+缺省像素正交下直接喂像素坐标即可；要 3D 透视就逐次传 `camera=cam`。
 
-[坐标系] 声明正交相机后：**中心原点、y 向上、+x 向右**（`translate(0,
-+100)` 落在画面**上**半、`-100` 落下半——2026-11-27 帧缓冲目视实测）。
+[坐标系] 像素正交（缺省或显式正交相机）：**中心原点、y 向上、+x 向右**
+（`translate(0, +100)` 落在画面**上**半、`-100` 落下半——2026-11-27
+帧缓冲目视实测）。
 
 [拓扑随数据] 顶点流的图元解释**随数据走**：填充族生成器烤入
 `triangles`、线族烤入 `lines`——无需手工声明；自定义流经
@@ -53,7 +55,7 @@ pygame.render.game_camera_ortho(w, h, w, h))`，或会话段级
 [3D 单一通道] 3D 直调口（`cube` / `sphere` / `plane` / `cylinder` /
 `cone` / `polygon3d`）**已全部删除**——3D 一律 `gen_*` → `draw_batch`
 （闭实体自动烤入 `buf.cull="back"`），配合 `screen.render_depth()`
-深度会话 + 透视相机。
+深度会话 + `camera=cam` 逐次传透视相机。
 ```
 
 ## <span class="c-func">draw_batch 统一口</span>
@@ -64,10 +66,9 @@ transform/color/wireframe 本次是本次、下次是下次，各自独立）。
 
 ```python
 screen = pygame.display.set_mode((800, 600))
-# 像素域要显式相机（Screen 会话无相机 = NDC 直通）
-screen.set_camera(pygame.render.game_camera_ortho(800, 600, 800, 600))
 
 with screen.render() as t:
+    # 缺省像素正交（中心原点）——像素坐标直接给
     # 拓扑随数据：outline 生成器烤入 Lines、填充生成器烤入 Triangles
     pygame.gfxdraw.draw_batch(
         t, pygame.gfxdraw.gen_circle_outline(60),
@@ -84,7 +85,7 @@ with screen.render() as t:
     seg = pygame.gfxdraw.VertexBuf()
     seg.extend(seg_bytes)                # f32 LE 直拷（每点 12 字节）
     seg.topology = "lines"
-    pygame.gfxdraw.draw_batch(t, seg)     # 默认色/无变换
+    pygame.gfxdraw.draw_batch(t, seg)     # 默认色/无变换/像素正交
 ```
 
 - `transform=None`：不设模型矩阵（恒等直通；显式矩阵 py 侧 CPU 烘——
@@ -96,6 +97,8 @@ with screen.render() as t:
   转成线段（`gen_rect` = 4 边框 + 1 条对角线，不是 6 条重复边），
   首次构建惰性索引、之后复用
 - `blend=None`：`alpha`（取值见页首 note）
+- `camera=None`：像素正交（目标逻辑尺寸，中心原点 y 向上）；给
+  `GameCamera` 即该相机投影（3D 透视就用这条）
 - 剔除**不收 kwarg**——随 `buf.cull`（见页首[剔除随数据]）
 
 `VertexBuf` 内部是**完整几何**（每顶点 `pos3 + uv2 + color4`，32 字节，
@@ -174,8 +177,8 @@ Rust 内生成几何（顶点已带 uv/颜色槽位），返回 `VertexBuf`—�
 | `gen_cylinder(radius, height, segments=24)` / `gen_cone(radius, height, segments=24)` | 圆柱 / 圆锥（3D，**原点 = 柱高中点**，沿 +y 挤出） | triangles | **back** |
 | `gen_polygon3d(points)` | 3D 多边形板（Newell 稳健三角化） | triangles | none（单面板双面） |
 
-**3D 族约定**（配合 `screen.render_depth()` + 透视相机，一律显式
-`transform=` 摆位）：
+**3D 族约定**（配合 `screen.render_depth()` + `camera=cam` 逐次传
+透视相机，一律显式 `transform=` 摆位）：
 
 - `gen_sphere` / `gen_cylinder` / `gen_cone` 以**自身原点为心**（柱/锥
   = 柱高中点），没有 `center` 参数——摆位靠 `transform=mat4_translation(...)`；
@@ -200,7 +203,7 @@ Rust 内生成几何（顶点已带 uv/颜色槽位），返回 `VertexBuf`—�
 
 ## <span class="c-func">贴图通道（draw_surface）</span>
 
-#### <span class="c-func">draw_surface(f, src, transform=None, src_rect=None, dst_rect=None, tint=None, alpha=None, blend=None)</span>
+#### <span class="c-func">draw_surface(f, src, transform=None, src_rect=None, dst_rect=None, tint=None, alpha=None, blend=None, camera=None)</span>
 
 画一张离屏面（单口——原 `draw_surface` / `draw_surface_uv` /
 `draw_surface_tf` 三口已合并，后两个名字**不存在**）。
@@ -216,6 +219,8 @@ Rust 内生成几何（顶点已带 uv/颜色槽位），返回 `VertexBuf`—�
   就是最终不透明度——只想淡入淡出时不必再借 `tint` 传一次白色。
 - `blend`：同 `draw_batch`（逐次管线状态）。剔除恒 `none`（quad 每次
   绘制 1-4 个，剔除收益趋零——无 `cull` kwarg，传了即 `TypeError`）。
+- `camera`：同 `draw_batch`（None = 像素正交）。3D 场景里贴 HUD/贴图
+  面要么不传（像素域），要么传透视相机放在世界空间。
 
 布局/着色/UV 的数值全在引擎侧 `DrawTarget::draw_surface_layout`
 （starfish-pygame），绑定层只剩「互斥检查 + 取值范围检查 + 类型转换」——
@@ -234,9 +239,9 @@ pygame.gfxdraw.draw_surface(t, panel, dst_rect=(0, 0, 320, 64), alpha=128)
 
 | 口 | 签名要点 | 几何/网格来源 |
 |---|---|---|
-| `draw_spine` | `draw_spine(f, skeleton, pages, transform=None)`——spine 命令流 → 网格上屏 | `pygame_spine::mesh_commands`（命令 → 扁平顶点 + 定位矩阵烘焙） |
-| `draw_ozz_quads` | `draw_ozz_quads(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, size=14.0, transform=None)`——ozz 关节盒体 | `pygame_ozz::render::joint_quads`（父子骨段定向 / 根方块 / 缩放居中） |
-| `draw_ozz_bones` | `draw_ozz_bones(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, transform=None)`——骨架线（调试形态） | `pygame_ozz::render::joint_bones`（父子段端点 + 像素整数化） |
+| `draw_spine` | `draw_spine(f, skeleton, pages, transform=None, camera=None)`——spine 命令流 → 网格上屏 | `pygame_spine::mesh_commands`（命令 → 扁平顶点 + 定位矩阵烘焙） |
+| `draw_ozz_quads` | `draw_ozz_quads(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, size=14.0, transform=None, camera=None)`——ozz 关节盒体 | `pygame_ozz::render::joint_quads`（父子骨段定向 / 根方块 / 缩放居中） |
+| `draw_ozz_bones` | `draw_ozz_bones(f, skel, pose, scale=1.0, cx=0.0, cy=0.0, transform=None, camera=None)`——骨架线（调试形态） | `pygame_ozz::render::joint_bones`（父子段端点 + 像素整数化） |
 
 三个口在绑定层只做「取关节/骨骼世界位 → 调生成器 → 提交」，几何规则
 （朝向、取整、uv 翻转、矩阵施加位置）都在各自适配 crate 里，Rust 侧
@@ -248,18 +253,29 @@ pygame.gfxdraw.draw_surface(t, panel, dst_rect=(0, 0, 320, 64), alpha=128)
 + raw pass——见 `render.md`）；引擎内部 `draw_mesh` 保留（spine/ozz
 桥承重，不经 py 面）。
 
-### 相机状态（clear_camera）
+### 相机参数（camera=）
 
-#### <span class="c-func">set_camera(f, camera)</span>
+#### <span class="c-func">camera=None</span>
 
-会话相机切换（后续 gfx 绘制进新段；仅本会话生效）。不调 = 目标默认域
-（Screen 会话 = NDC 直通，Surface = 像素正交）。
+所有绘制 API（`draw_batch` / `draw_surface` / `draw_spine` /
+`draw_ozz_quads` / `draw_ozz_bones`）的 `camera` kwarg：
 
-- :param camera: 相机（`pygame.render.game_camera_ortho` / `game_camera_perspective` 产物）
-- :type camera: GameCamera
+- **不传 / `None`** = 像素正交（按目标逻辑尺寸，中心原点、y 向上）——
+  MRT / Surface / Screen 三目标同构；
+- **给 `GameCamera`** = 该相机投影（`mvp = camera.mvp() × transform`，
+  transform 仍 CPU 烘焙进顶点）。
 
-#### <span class="c-func">clear_camera(f)</span>
+```python
+cam = pygame.render.game_camera_perspective(55.0, 800, 600, 800, 600, 0.1, 100.0)
+cam = cam.with_view(pygame.math.mat4_translation(0.0, -2.2, -8.0))
 
-清除会话相机覆盖（回按目标尺寸正交）——2026-11-12 由 `reset_camera`
-改名（旧名已不存在）：隐式兜底已退役，"clear" 才是实义。段级
-`set_camera` 的配对清除口。
+with screen.render_depth() as rt:
+    rt.fill((12, 13, 22))
+    pygame.gfxdraw.draw_batch(rt, box_buf, transform=spin, camera=cam)   # 3D
+    pygame.gfxdraw.draw_surface(rt, hud, transform=pos)                 # 2D HUD（像素正交）
+```
+
+**会话级相机状态已退役**（2026-12-03）：`screen.set_camera` /
+`pygame.gfxdraw.set_camera` / `clear_camera` 全部删除——调用即
+`AttributeError`。相机是**值对象**，一次构造、多处显式传；同相机连续
+绘制自动合并同段（`mvp` 值相同），换相机才切段，矩阵计算零额外成本。

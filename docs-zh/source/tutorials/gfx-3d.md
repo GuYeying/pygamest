@@ -30,14 +30,14 @@ async def main():
     while True:
         with screen.render_depth() as rt:
             rt.fill((10, 11, 18))
-            pygame.gfxdraw.set_camera(rt, cam)
 
-            pygame.gfxdraw.draw_batch(rt, floor_buf, color=(70, 74, 92, 255))
-            pygame.gfxdraw.draw_batch(rt, cube_buf, color=(60, 120, 200, 255))
+            # 相机逐次传入（per-call）——同相机连续绘制自动合并同段
+            pygame.gfxdraw.draw_batch(rt, floor_buf, color=(70, 74, 92, 255), camera=cam)
+            pygame.gfxdraw.draw_batch(rt, cube_buf, color=(60, 120, 200, 255), camera=cam)
             pygame.gfxdraw.draw_batch(rt, sphere_buf, transform=t_sphere,
-                                      color=(200, 90, 60, 255))
+                                      color=(200, 90, 60, 255), camera=cam)
 
-            pygame.gfxdraw.clear_camera(rt)   # 摘透视 → 回目标尺寸像素正交
+            # 不传 camera = 目标尺寸像素正交（无需 clear）
             # ...2D HUD（中心系像素坐标直用）...
 
         pygame.display.flip()

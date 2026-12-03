@@ -388,9 +388,9 @@ struct DeferredFrame {
     key: RendererKey,
     desc: egui_wgpu::ScreenDescriptor,
     /// **合成 MVP 快照**（排程时点的 `pixel_ortho_mvp(目标尺寸)` 产出）：
-    /// 帧内多次 set_camera 时主屏收口（present 帧末）的全局相机可能已
-    /// 非排程时的值——快照锁定"draw_ui 时刻的相机"，A 相机画主屏 /
-    /// B 相机画离屏各得其所（批次 53 补）。
+    /// UI 恒像素正交域（相机 per-call 状态机已退役 2026-12-03），快照
+    /// 只锁定"draw_ui 时刻的目标尺寸/呈现"，避免排程后 resize/换目标
+    /// 导致 A 目标尺寸画到 B 目标（批次 53 补）。
     compose_mvp: [[f32; 4]; 4],
     output: Option<egui::FullOutput>,
     jobs: Vec<egui::epaint::ClippedPrimitive>,
@@ -604,7 +604,7 @@ fn draw_ui_generic(
             ],
             pixels_per_point: output.pixels_per_point,
         },
-        // 排程时点快照全局相机（同帧多次 set_camera 的时序正确性）
+        // 排程时点快照像素正交 MVP（目标尺寸定格）
         compose_mvp,
         output: Some(output),
         jobs,

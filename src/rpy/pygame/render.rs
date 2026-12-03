@@ -1,17 +1,18 @@
 //! pygame.render 绑定：SurfaceSettings（set_mode 创建期愿望：present_mode /
-//! clear_color / MSAA / 格式）+ 显式相机（game_camera_* 构造族 +
-//! screen.set_camera——域分层 v3）+ **底层资源两入口**（ResourceAccess
+//! clear_color / MSAA / 格式）+ 显式相机（game_camera_* 构造族——**值对象**
+//! 无会话状态）+ **底层资源两入口**（ResourceAccess
 //! 建资源 + 主屏 RenderSurface 查询）与 raw_render 直绘会话。
 //!
-//! 定约（域分层 v3，2026-11-19）：**显式相机唯一**——Camera 为唯一
-//! 相机类型（PyCamera/双类型并存退役）；screen.set_camera 一次设置
-//! 跨会话/resize/换画布缓存；未显式 = NDC 恒等默认域。pygame 图元
-//! API 恒像素域（pack None 段内置换算，不读相机）；raw 段顶点 NDC
-//! 直通。**render.init 已退役**：创建期愿望走 SurfaceSettings（传
-//! set_mode 的 surface_settings=）。**内容层混合/剔除已参数化**
-//! （2026-11-27）：blend 走 draw_batch/draw_surface 的 blend= kwarg、
-//! 剔除随 buf.cull（2026-11-28）——set_blend_mode/set_cull_mode
-//! 已删除（3D 须显式 set_camera）。
+//! 定约（域分层 v4，2026-12-03）：**相机 per-call**——Camera 为唯一
+//! 相机类型（PyCamera/双类型并存退役），构造后作为 `camera=` 参数
+//! 逐次传给 gfxdraw 绘制 API（draw_batch/draw_surface/draw_spine/
+//! draw_ozz_*）；`camera=None` = 像素正交域（中心原点、y 向上）。
+//! 会话级 `screen.set_camera` / `gfxdraw.set_camera` 已退役（隐藏状态 =
+//! 静默漂移）。pygame 图元 API 恒像素域（pack None 段内置换算，不读
+//! 相机）；raw 段顶点 NDC 直通。**render.init 已退役**：创建期愿望走
+//! SurfaceSettings（传 set_mode 的 surface_settings=）。**内容层混合/剔除
+//! 已参数化**（2026-11-27）：blend 走 draw_batch/draw_surface 的 blend= kwarg、
+//! 剔除随 buf.cull（2026-11-28）——set_blend_mode/set_cull_mode 已删除。
 //!
 //! 批次 C/D（暴露面收缩定约）：**wgpu 裸对象（Device/Queue/Buffer/
 //! TextureView）零出 Python 界**——自建管线走 ResourceAccess 包装
@@ -131,9 +132,8 @@ pub(crate) mod render {
             .into_ref(&vm.ctx)
         }
 
-        /// letterbox 内聚 MVP（唯一上传量）。**set_camera 后 = 引擎
-        /// 物理面对账版**（set_game_camera resize 回写——脚本侧所有
-        /// mvp() 消费自动同域：write_camera_mvp/set_mvp/手绘系数）。
+        /// letterbox 内聚 MVP（唯一上传量）= 投影×视图×present_fit。
+        /// 脚本侧所有 mvp() 消费同域（write_camera_mvp / 自绘系数）。
         #[pymethod]
         fn mvp(&self, vm: &VirtualMachine) -> PyRef<PyMat4> {
             PyMat4(std::cell::Cell::new(self.0.get().mvp())).into_ref(&vm.ctx)
@@ -2097,8 +2097,8 @@ pub(crate) mod render {
     /// write_camera_mvp(buf[, cam_mvp])：矩阵（列主 16 float）写入
     /// Buffer——**自绘管线在设置相机处的引擎侧 letterbox 插入点**
     ///（group0/b0 = 64B mat4 定约）。两形态：
-    /// · 单参 = present_fit × present_mvp（显式相机两段组合；未显式
-    ///   相机 = present_fit 单段——NDC 直通默认域，域分层 v3）；
+    /// · 单参 = present_fit × ndc_mvp（NDC 恒等域，域分层 v4——
+    ///   Screen 无会话相机，2026-12-03 状态机退役）；
     /// · 双参 = 自管相机矩阵（如 game_camera_* 的 .mvp()）
     ///   ——引擎自动左乘呈现拟合收进画布（脚本零矩阵知识；桌面/全屏
     ///   恒等，Android 窗口化与主绘制/UI/物理调试线同一映射）。
@@ -2114,10 +2114,10 @@ pub(crate) mod render {
                 let fit = screen.present_fit();
                 fit * cm.0.get()
             }
-            // 单参形态（两段式统一 2026-11-18）：全局相机 MVP = 屏上相机
-            // （world→画布基底）× present_fit（画布→表面 letterbox）——
-            // 与双参/段级/调试同一两段组合，letterbox 平台不缺第二段
-            _ => screen.present_fit() * screen.present_mvp(),
+            // 单参形态（两段式统一 2026-11-18）：Shcreen 无会话相机
+            // （2026-12-03 状态机退役）→ NDC 恒等 × present_fit = 纯
+            // letterbox 单段，与主绘制同一呈现映射
+            _ => screen.present_fit() * starfish_pygame::camera::Camera::ndc_mvp(),
         };
         let bytes: Vec<u8> = m
             .to_cols_array()

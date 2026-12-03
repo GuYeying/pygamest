@@ -793,8 +793,9 @@ pub(crate) mod scheduler;
         #[pyclass(module = "pygame_physics", name = "DebugLinesRenderer", unhashable = true)]
         pub(crate) struct PyDebugLinesRenderer {
             /// 全局相机跟随（v3.1 默认 **true**——未显式 set_mvp 时恒跟随
-            /// Screen.camera：present_fit × present_mvp，None 相机 = NDC；
-            /// follow_global_camera(false) 可显式关闭保持上次相机）
+            /// 引擎呈现域：present_fit × Camera::ndc_mvp（2026-12-03 会话
+            /// 相机退役后 NDC 即缺省）；follow_global_camera(false) 可显式
+            /// 关闭保持上次相机）
             pub(crate) follow_global: Cell<bool>,
             /// 显式 MVP 直写（2D 线框对齐原语，2026-11-18——米世界系任意
             /// 相机矩阵（如 game_camera_ortho 的 mvp()）与主管线同矩阵
@@ -1016,9 +1017,9 @@ pub(crate) mod scheduler;
             pub(crate) explicit_mvp:
                 RefCell<Option<crate::rpy::pygame::math::math::PyMat4>>,
             /// 全局相机跟随（渲染架构批次 B）：true = draw 前同步引擎
-            /// 全局 MVP（present_mvp——set_camera 一处设置全体生效）；
-            /// **v3.1 默认 true**（未显式 = 跟随 Screen.camera，None 相机
-            /// = NDC）；set_camera_lookat/set_mvp 显式调用自动解除
+            /// 呈现 MVP（present_fit × Camera::ndc_mvp——2026-12-03 会话
+            /// 相机退役后即恒缺省域）；**v3.1 默认 true**；
+            /// set_camera_lookat/set_mvp 显式调用自动解除
             pub(crate) follow_global: Cell<bool>,
             /// 按 (样本数, 目标系) 分槽（同 2D——批次 48 画中画 + 附件
             /// 格式分套定约）

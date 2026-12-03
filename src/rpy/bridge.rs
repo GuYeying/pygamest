@@ -167,6 +167,7 @@ pub(crate) fn blit_area<T: BdTarget>(
     let tint = color.map(|c| c.0).map(|px| [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0]).unwrap_or([1.0, 1.0, 1.0, 1.0]);
     let mut rgba = src.surface.blit_tint();
     rgba = [rgba[0] * tint[0], rgba[1] * tint[1], rgba[2] * tint[2], rgba[3] * tint[3]];
+    let mvp = target.draw_mvp(None);
     target.with_batch(|b| {
         b.push_quad_corners_3d(
             [corner(0.0, 0.0), corner(aw, 0.0), corner(aw, ah), corner(0.0, ah)],
@@ -178,6 +179,7 @@ pub(crate) fn blit_area<T: BdTarget>(
             ],
             rgba,
             Some(src.surface.texture()),
+            mvp,
         );
     });
     Ok(())
@@ -204,6 +206,7 @@ pub(crate) fn vertices<T: BdTarget>(
         None,
         &args.points.0,
         args.color.map(|c| c.0).unwrap_or([255, 255, 255, 255]),
+        None,
     );
     Ok(())
 }
@@ -233,6 +236,7 @@ pub(crate) fn geometry<T: BdTarget>(
         &args.points.0,
         &indices,
         args.color.map(|c| c.0).unwrap_or([255, 255, 255, 255]),
+        None,
     );
     Ok(())
 }
@@ -267,8 +271,9 @@ pub(crate) fn quad_corners<T: BdTarget>(
         raw[2] as f32 / 255.0,
         raw[3] as f32 / 255.0,
     ];
+    let mvp = target.draw_mvp(None);
     target.with_batch(|b| {
-        b.push_quad_corners(corners, uvs, tint, Some(src.surface.texture()))
+        b.push_quad_corners(corners, uvs, tint, Some(src.surface.texture()), mvp)
     });
     Ok(())
 }

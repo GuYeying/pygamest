@@ -3803,8 +3803,8 @@ impl PyDebugLinesRenderer3D {
     }
 
     /// follow_global_camera(enable=True)：切全局相机跟随（渲染架构
-    /// 批次 B）——draw 前同步引擎全局 MVP（`pygame.render.set_camera`
-    /// 一处设置、全体生效；Auto 状态按目标尺寸自动解算）。再调
+    /// 批次 B）——draw 前同步引擎呈现 MVP（present_fit ×
+    /// Camera::ndc_mvp；2026-12-03 会话相机退役后即恒缺省域）。再调
     /// set_camera_lookat 即解除。
     #[pymethod]
     fn follow_global_camera(&self, enable: rustpython_vm::function::OptionalOption<bool>) {
@@ -3858,9 +3858,9 @@ pub(crate) fn draw_debug_3d(
         sink,
         samples,
         size,
-        // 全局跟随 MVP 与主绘制同一映射（present_mvp：逻辑画布域相机 +
-        // letterbox 拟合统一组合——Auto 恒等、Manual 不再物理域双映射）
-        screen.present_mvp().to_cols_array_2d(),
+        // 全局跟随 MVP 与主绘制同一映射（Screen 无会话相机 2026-12-03 →
+        // NDC 恒等；letterbox 拟合由下方 fit 因子承担）
+        starfish_pygame::camera::Camera::ndc_mvp().to_cols_array_2d(),
         // 显式 MVP 的组合因子（2D bd295f1 镜像——主管线 write_camera_mvp
         // 同款：present_fit × 相机；屏 letterbox 漂移两链同步跟随）
         screen.present_fit().to_cols_array_2d(),

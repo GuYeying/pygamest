@@ -77,18 +77,19 @@ pygame-rs-dev/       # 开发解释器 pygamest-dev + examples/（78 案例）+ 
   RP 调用口已返 PyRef 的直接 `?` 传播，String 错误源才 `bridge::exc_msg`；
   内嵌模块 `use super::*` 继承外层全部导入。
 
-## 3. 渲染域 v3.1（全显式相机）
+## 3. 渲染域 v4（per-call 相机）
 
-- **一切图元 = `present_fit × Screen.camera.mvp()`**（段 override 优先）；
-  `gfxdraw.set_camera(rt, cam)` 段级显式。
-- **gfxdraw 几何走相机**（全局 `screen.set_camera` 或段级
-  `gfxdraw.set_camera(f, cam)`）；**两者都不设 = NDC 直通**——裸像素坐标
-  会整屏铺满（2026-11-27 帧缓冲实证）。`t.fill` 例外：恒像素正交盖满画布。
-- **`screen.set_camera(cam)` 一次设置缓存**：跨会话/resize/换画布不动；
-  `clear_camera()` 显式回落像素基线段。
+- **一切图元 = `camera.mvp() × transform`**；相机是**绘制参数**，
+  逐次传 `camera=`（`draw_batch` / `draw_surface` / `draw_spine` /
+  `draw_ozz_quads` / `draw_ozz_bones`）。
+- **缺省 `camera=None` = 像素正交**（按目标逻辑尺寸，中心原点 y 向上）：
+  Screen 会话 / Surface / MRT 三目标同构；裸像素坐标直接可用。
+- **会话级相机状态全部退役**（2026-12-03）：`screen.set_camera` /
+  `gfxdraw.set_camera` / `clear_camera` 不存在（调用即 `AttributeError`）
+  ——隐藏状态会静默漂移，与 `set_transform` 退役同款。
 - 相机类型**唯一** = `pygame.render.game_camera_ortho/perspective(...)`（Auto 隐式
   相机已退役）；`cam.with_view(view)` 喂视图矩阵；`cam.mvp()` 直写相机 buffer。
-- 54 个不设相机案例数学逐位不变（pixel_ortho 分解恒等）。
+- 3D 场景里贴 HUD 不传 camera 即回像素域——不必再 clear。
 
 ## 4. io 走向矩阵（2026-11-19 定约）
 
@@ -152,8 +153,8 @@ pygame-rs-dev/       # 开发解释器 pygamest-dev + examples/（78 案例）+ 
 - **颜色/剔除是 per-call 参数**（`draw_batch(color=, wireframe=, blend=, cull=)`）；
   `gfxdraw.set_color` / `render.set_blend_mode` / `set_cull_mode` **已删除**——调用即
   报错（旧状态机写法会直接炸，不会静默回落默认紫）。
-- **不设相机 = 裸 NDC 直通**（`[-1, 1]`）：像素坐标要先
-  `screen.set_camera(pygame.render.game_camera_ortho(w, h, w, h))`，否则图元整屏铺满。
+- **不传 camera = 像素正交**（按目标逻辑尺寸，中心原点 y 向上）：gfxdraw 图元
+  直接喂像素坐标即可；要 3D 就逐次 `camera=cam`（raw 段仍走自管矩阵）。
 - **fill quad z 的 RH 语义**：RH directx 正交 z 映射 = `-2·z_view-1`（视空间
   前方恒负 z）——背景 quad 远平面 = `z_view=-1.0`；曾写 +1.0 = 相机背后 →
   裁剪剔除 = fill 消失（fill 恒近黑两日无人察觉——BMP 真值 + 纯红判别实锤）。
