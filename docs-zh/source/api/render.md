@@ -44,13 +44,15 @@ wgpu 裸对象（Device / Queue / Buffer / TextureView）不出 Python 界——
 
 #### <span class="c-func">game_camera_ortho(lw, lh, pw, ph) -> GameCamera</span>
 
-2D 正交 GameCamera（**letterbox 内聚**——逻辑画布 → 物理视口的等比
-适配在相机内部结算，MVP/坐标映射/裁剪同一事实源）。
+2D 正交 GameCamera（逻辑画布为视野域：`mvp = projection × view`，
+世界 → 画布 NDC）。**画布 → 物理视口的 letterbox 不在这里**——由
+`present_fit` 独立结算，绘制时引擎统一左乘（`present_fit × mvp`），
+两段各管一程、不会互相施压。
 
 - :param lw: 逻辑画布宽
 - :param lh: 逻辑画布高
-- :param pw: 物理视口宽（窗口实际像素）
-- :param ph: 物理视口高
+- :param pw: 物理视口宽（仅用于坐标映射/裁剪换算，不进 MVP）
+- :param ph: 物理视口高（同上）
 - :rtype: GameCamera
 
 ⚠️ **全屏案例须用实测值声明**：`set_mode((800,600), FULLSCREEN)` 的
@@ -67,8 +69,8 @@ cam = pygame.render.game_camera_ortho(lw, lh, lw, lh)   # 逐次绘制传 camera
 
 #### <span class="c-func">game_camera_perspective(fov_deg, lw, lh, pw, ph, near, far) -> GameCamera</span>
 
-3D 透视 GameCamera（fov 度数制；纵横比按**逻辑画布**；letterbox 内聚
-同上）。
+3D 透视 GameCamera（fov 度数制；纵横比按**逻辑画布**；letterbox
+同样不在相机——见上）。
 
 - :rtype: GameCamera
 
