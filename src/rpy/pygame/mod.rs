@@ -465,6 +465,25 @@ pub mod pygame {
             .into_ref(&vm.ctx))
         }
 
+        /// occlusion_probe(count) -> OcclusionProbe：遮挡探针（GPU 可见
+        /// 性判定口）。`count` = 槽位容量（建时定死）。用法：本帧 pack
+        /// 之后 `probe.test([(slot, bbox, mvp), ...], camera=cam)` 提交，
+        /// 下一帧 `probe.results()` 拿 `[(slot, visible), ...]`。
+        #[pymethod]
+        fn occlusion_probe(
+            &self,
+            count: u32,
+            vm: &VirtualMachine,
+        ) -> PyResult<PyRef<crate::rpy::pygame::render::render::PyOcclusionProbe>> {
+            let screen = starfish_pygame::display::get_screen_id(&self.id);
+            let probe = screen.occlusion_probe(count);
+            Ok(crate::rpy::pygame::render::render::PyOcclusionProbe::new(
+                probe,
+                self.id.clone(),
+            )
+            .into_ref(&vm.ctx))
+        }
+
         /// probe() -> [x0, y0, r0, g0, b0, a0, x1, ...]：最近一帧的 7×5
         /// 网格像素采样，扁平 6 元一组（取证口——present 时刻异步快照，
         /// print/合成器截图在 flip-model 下可能拿到陈旧帧，本口读引擎

@@ -2717,6 +2717,116 @@ pub(crate) mod render {
         }
         .into_ref(&vm.ctx))
     }
+    /// 遮挡探针（GPU 可见性判定口）：`screen.occlusion_probe(count)` 建。
+    ///
+    /// `test()` 提交本帧探测、`results()` 取上一次的结果——两件事刻意
+    /// 分开：提交点必须紧跟场景 pack（深度承接），消费点通常在下一帧的
+    /// 游戏逻辑里（决定画不画高模）。
+    #[derive(PyPayload)]
+    #[pyattr]
+    #[pyclass(module = "pygame.render", name = "OcclusionProbe", unhashable = true)]
+    pub(crate) struct PyOcclusionProbe {
+        inner: sf::OcclusionProbe,
+        screen_id: String,
+    }
+
+    impl PyOcclusionProbe {
+        pub(crate) fn new(inner: sf::OcclusionProbe, screen_id: String) -> Self {
+            Self { inner, screen_id }
+        }
+    }
+
+    #[pyclass]
+    impl PyOcclusionProbe {
+        /// count() -> int：槽位容量（建时定死；test 传超出的条目被丢弃）
+        #[pymethod]
+        fn count(&self) -> u32 {
+            self.inner.count()
+        }
+
+        /// test(items, camera=None) -> bool：提交本帧探测。
+        /// `items` = `[(slot, VertexBuf, Mat4), ...]`——slot 由调用方给，
+        /// results() 原样带回。返回 False = **没有提交**（本帧已提交过 /
+        /// 帧未 pack），不是"全部被遮挡"。
+        #[pymethod]
+        fn test(
+            &self,
+            args: rustpython_vm::function::FuncArgs,
+            vm: &VirtualMachine,
+        ) -> PyResult<bool> {
+            use crate::rpy::pygame::gfxdraw::gfxdraw::PyVertexBuf;
+            use glam::Mat4;
+            use rustpython_vm::builtins::PyTupleRef;
+
+            let raw = args.args.first().ok_or_else(|| {
+                vm.new_type_error(
+                    "test(items, camera=None)：items = [(slot, VertexBuf, Mat4), ...]",
+                )
+            })?;
+            let entries = raw
+                .clone()
+                .try_to_value::<Vec<PyObjectRef>>(vm)
+                .map_err(|_| vm.new_type_error("test: items 须为序列"))?;
+            let gpu = starfish_pygame::render::gpu_info()
+                .ok_or_else(|| vm.new_runtime_error("遮挡探针须先 set_mode"))?;
+            let mut items: Vec<(u32, Arc<starfish_gfx::VertexBuf>, Mat4)> =
+                Vec::with_capacity(entries.len());
+            for e in entries {
+                let t: PyTupleRef = e
+                    .downcast()
+                    .map_err(|_| vm.new_type_error("test: 每项须为 (slot, VertexBuf, Mat4)"))?;
+                let elems = t.as_slice();
+                if elems.len() != 3 {
+                    return Err(vm.new_type_error("test: 每项须为 (slot, VertexBuf, Mat4)"));
+                }
+                let slot: u32 = elems[0]
+                    .clone()
+                    .try_to_value(vm)
+                    .map_err(|_| vm.new_type_error("test: slot 须为非负整数"))?;
+                let buf = elems[1]
+                    .clone()
+                    .downcast::<PyVertexBuf>()
+                    .map_err(|_| vm.new_type_error("test: 第二项须为 VertexBuf"))?;
+                let model = elems[2]
+                    .clone()
+                    .downcast::<PyMat4>()
+                    .map_err(|_| vm.new_type_error("test: 第三项须为 Mat4"))?;
+                // 不烘 transform（模型矩阵走 MVP，不进顶点）
+                let vbuf = (*buf).variant(&gpu.access, None, [1.0, 1.0, 1.0, 1.0]);
+                items.push((slot, vbuf, model.0.get()));
+            }
+            let camera = args
+                .kwargs
+                .get("camera")
+                .and_then(|o| o.clone().downcast::<PyGameCamera>().ok())
+                .map(|c| c.0.get());
+            let screen = starfish_pygame::display::get_screen_id(&self.screen_id);
+            Ok(self.inner.test(screen, &items, camera.as_ref()))
+        }
+
+        /// results() -> list[(slot, visible)]：上一次提交的结果（首帧为
+        /// 空列表）。Python 侧通常 `dict(probe.results())` 转成字典再查。
+        #[pymethod]
+        fn results(&self, vm: &VirtualMachine) -> PyObjectRef {
+            let items: Vec<PyObjectRef> = self
+                .inner
+                .results()
+                .into_iter()
+                .map(|(slot, visible)| {
+                    vm.ctx
+                        .new_tuple(vec![
+                            vm.ctx.new_int(slot).into(),
+                            vm.ctx.new_bool(visible).into(),
+                        ])
+                        .into()
+                })
+                .collect();
+            vm.ctx.new_list(items).into()
+        }
+    }
+
+    pydbg!(PyOcclusionProbe, "OcclusionProbe(<slots>)");
+
     pydbg!(PyResourceAccess, "ResourceAccess(<gpu>)");
     pydbg!(PyShader, "Shader(<wgsl>)");
     pydbg!(PyBuffer, "Buffer(<raw>)");
