@@ -473,6 +473,68 @@ storage → mesh **索引缓冲**直搬（动态索引通路——粒子重生�
 storage → 采样纹理（**bytes_per_row 须 256 对齐**）。
 
 (gpusettings-gpu-装配配置)=
+### <span class="c-class">OcclusionProbe —— 遮挡查询探针</span>
+
+`screen.occlusion_probe(count)` 建（见 [pygame.display](display.md) 的
+Screen 节）。GPU 侧的可见性判定：把包围盒画进一条**只测深度、不写
+颜色**的通道，看有多少采样通过深度测试——`0` = 全遮，非 0 = 有可见。
+
+**为什么不是 batch 的一部分**：本层的 draw 全是入队，提交时三流还会
+重排（填充 → 线 → 几何段），"在两次 draw 之间开一条查询"在这套模型里
+没有语义。探针走叠加通道，一条独立 pass 里逐槽 `begin → draw → end`，
+顺序即提交序。
+
+**两条时序前提**（GPU 物理约束，不是设计选择）：
+
+| | |
+|---|---|
+| 提交点 | 本帧 `pack` 之后、`flip` 之前（深度要承接场景内容） |
+| 结果 | 永远是**上一帧**的（要等 GPU 跑完 + 回读） |
+
+**槽位由调用方管理**：`test()` 传槽号，`results()` 原样带回。物体销毁
+就不传它，下一帧它自然从结果里消失——没有 `remove()` / `clear()` 这类
+会话状态。
+
+**管线形态**：包围盒用 gfx 的 shape 管线 + `ColorWrites::EMPTY`（深度
+照测、片元照跑，一个颜色通道都不写），所以探针在画面上零痕迹。这里
+不能用 `StoreOp::Discard`——D3D12 的 render-pass discard 会把整个渲染
+目标置为未定义，之前画好的场景一起消失。
+
+#### <span class="c-func">test(items, camera=None) -> bool</span>
+
+`items` = `[(slot, VertexBuf, Mat4), ...]`——槽号、包围盒、模型矩阵。
+返回 `True` = 已提交；`False` = **没有提交**（本帧已提交过 / 帧还没
+pack），不是"全部被遮挡"。
+
+`camera` 与 `draw_batch` 同语义：不传 = 像素正交，传 = 按其投影×视图。
+超出槽位容量的条目被丢弃并告警。**一帧只能提交一次**——单组 query
+set，第二次会覆盖第一次。
+
+#### <span class="c-func">results() -> [(slot, visible), ...]</span>
+
+上一次提交的结果。首帧 / 未提交过返回空列表。Python 侧通常
+`dict(probe.results())` 转成字典再查。
+
+非阻塞：GPU 还没跑完就返回**再上一次**的值（实时循环里几乎不会发生
+——一帧的 GPU 工作量远小于一帧的游戏逻辑）。
+
+#### <span class="c-func">count() -> int</span>
+
+槽位容量（建时定死；要更多就重建一个探针）。
+
+```python
+probe = screen.occlusion_probe(64)
+
+with screen.render_depth() as r:
+    r.fill((10, 11, 18))
+    pygame.gfxdraw.draw_batch(r, wall, camera=cam)
+
+probe.test([(obj.id, bbox, mvp)], camera=cam)   # 会话退出（pack）之后
+vis = dict(probe.results())                     # 下一帧
+if vis.get(obj.id, True):                       # 没结果就当可见
+    ...
+```
+
 ### <span class="c-class">GpuSettings —— GPU 装配配置</span>
 
 `pygame.display.set_mode` 的 `gpu_settings=` kwargs 承载（**从平台

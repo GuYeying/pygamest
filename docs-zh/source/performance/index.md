@@ -22,6 +22,7 @@ pygamest（绑定层）—— RustPython 嵌入 + pygame.* 词汇对接
 | raw_render 管线缓存 | ✅ with 块内 set_pipeline/set_bind_group 指针去重 |
 | 每帧内联一次性 vertex buffer | P3 优化位——append-only arena + slice 偏移（无上限 fps 下缓冲创建速率超驱动回收 → OOM；demo 帧率 delay 规避） |
 | bind 缓存孤儿条目 | ✅ 已根治（Drop 入队 pending_unbinds + encode 尾 drain） |
+| 遮挡查询撤回读 | ✅ `screen.occlusion_probe`——查询集 + staging 双缓冲，结果滞后一帧，`results()` 不阻塞主循环 |
 
 ## 内存泄漏排查
 

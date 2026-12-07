@@ -191,6 +191,37 @@ with screen.raw_render(depth=True) as p:
 
 计算管线会话（独立 compute pass，帧收尾回放）。
 
+#### occlusion_probe(count) -> OcclusionProbe
+
+遮挡查询探针——在 GPU 上问"这个东西真的会被挡住吗"，用于视锥/距离
+粗筛之后的精筛（决定要不要画高模、要不要跑动画）。`count` = 槽位容量，
+建时定死。
+
+**两条时序前提**（GPU 物理约束，不是设计选择）：
+
+- **提交必须在场景 pack 之后**——探针的深度是承接场景内容的，场景没画
+  完就没有遮挡物；在 `with` 块内调 `test()` 会直接返回 `False` 并告警。
+- **结果永远是上一帧的**——要等 GPU 跑完 + 回读。
+
+```python
+probe = screen.occlusion_probe(64)
+
+with screen.render_depth() as r:
+    r.fill((10, 11, 18))
+    pygame.gfxdraw.draw_batch(r, wall, camera=cam)
+    pygame.gfxdraw.draw_batch(r, sphere, camera=cam)
+
+# 会话退出（pack）之后、flip 之前
+probe.test([(0, bbox, mvp)], camera=cam)
+
+# 下一帧任意位置
+visible = dict(probe.results())      # {0: False, 1: True, ...}
+if visible.get(obj.id, True):        # 没结果就当可见，宁可多画
+    ...
+```
+
+详见 [pygame.render](render.md) 的「OcclusionProbe」节。
+
 ## 桌宠能力位
 
 三组窗口系统能力开关（桌宠 / 悬浮件形态配套）。全部为构建期 feature

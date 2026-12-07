@@ -90,6 +90,11 @@ pygame-rs-dev/       # 开发解释器 pygamest-dev + examples/（78 案例）+ 
 - 相机类型**唯一** = `pygame.render.game_camera_ortho/perspective(...)`（Auto 隐式
   相机已退役）；`cam.with_view(view)` 喂视图矩阵；`cam.mvp()` 直写相机 buffer。
 - 3D 场景里贴 HUD 不传 camera 即回像素域——不必再 clear。
+- **遮挡查询**：`probe = screen.occlusion_probe(count)` →
+  `probe.test([(slot, bbox, mvp)], camera=cam)` 必须在**本帧 pack 之后**
+  调用（会话块内 = 恒 `False` 且告警）；`dict(probe.results())` 读
+  **上一帧**的 `{slot: visible}`。`test()` 返 `False` = **没提交**，不是
+  "全遮"。槽位号调用方管，物体没了不传即自然消失。
 
 ## 4. io 走向矩阵（2026-11-19 定约）
 

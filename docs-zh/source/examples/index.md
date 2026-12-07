@@ -40,6 +40,7 @@
 | `pip_test.py` | 画中画 / 游戏内面板 |
 | `blit_transform_demo.py` | blit_transform 空间放置（近大远小） |
 | `render_unify_demo.py` | 相机三层级 + 逐次绘制参数全形态 |
+| `occlusion_probe.py` | 遮挡查询探针（板后/板外两个球 + 探针槽位对照） |
 
 ## 动画三库
 

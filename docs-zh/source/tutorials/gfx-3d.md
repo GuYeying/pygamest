@@ -63,3 +63,31 @@ async def main():
 要点：角度制参数（`quat_from_axis_angle` 收度数、相机 fov 同款约定）；
 颜色/线框/混合是 [逐次绘制参数](core-concepts.md)，剔除随顶点批
 （`buf.cull`）；完整案例 `gfx3d_demo.py`。
+
+## 遮挡剔除
+
+视锥和距离筛完还剩一批，可以再问 GPU 一句"它真的被墙挡住了吗"：
+
+```python
+probe = screen.occlusion_probe(256)          # 槽位容量，建一次复用
+
+while running:
+    with screen.render_depth() as r:
+        ...                                   # 正常画场景
+
+    probe.test([(o.id, o.bbox, o.mvp) for o in candidates], camera=cam)
+
+    hidden = {s for s, vis in probe.results() if not vis}
+```
+
+三条要点：
+
+1. **`test()` 在会话块外**——pack 之前深度附件里还没东西，块内调恒
+   `False`。
+2. **结果是上一帧的**——GPU 跑完才能回读，首帧拿到空列表。
+3. **`test()` 返 `False` 表示"没提交"**（本帧已提交过 / 帧还没 pack），
+   不是"全部被遮挡"。
+
+槽位号自己管：物体销毁就别再传它，下一帧自然从 `results()` 消失。
+接口细节见 [pygame.render](../api/render.md) 的「OcclusionProbe」节，
+可跑案例 `occlusion_probe.py`。
