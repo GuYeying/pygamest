@@ -67,6 +67,28 @@ use std::cell::Cell;
             starfish_pygame::mouse::get_focused()
         }
 
+        /// 相对鼠标模式（raw input）：开启后光标被限制 / 隐藏，`get_rel()`
+        /// 从"位置差分"切成"硬件增量累加"——转向不再受窗口边界支配，
+        /// 可以在固定尺寸窗口里无限绕 360°。
+        ///
+        /// 各端机制：Windows `RAWMOUSE`（WM_INPUT）/ macOS
+        /// `CGGetLastMouseDelta` / Wayland `zwp_relative_pointer_v1` /
+        /// Web Pointer Lock（**需在用户手势里调用**，否则浏览器拒绝）。
+        /// 移动端 no-op。
+        ///
+        /// 用法（FPS 视角）：
+        /// ```python
+        /// pygame.mouse.set_relative(True)
+        /// while running:
+        ///     dx, dy = pygame.mouse.get_rel()
+        ///     yaw += dx * SENS
+        ///     pitch = clamp(pitch + dy * SENS, -89, 89)   # y 向上，下移 dy 为负
+        /// ```
+        #[pyfunction]
+        fn set_relative(enable: bool, _vm: &VirtualMachine) {
+            starfish_pygame::mouse::set_relative(enable)
+        }
+
         /// warp 光标（垫底：仅更新状态表，不扭曲真实光标、无合成事件
         /// ——starfish-window v1 无光标扭曲能力）。
         #[pyfunction]
