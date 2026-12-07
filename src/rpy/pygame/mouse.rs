@@ -78,15 +78,27 @@ use std::cell::Cell;
         ///
         /// 用法（FPS 视角）：
         /// ```python
-        /// pygame.mouse.set_relative(True)
+        /// if not pygame.mouse.set_relative(True):
+        ///     print("这台机器/这个浏览器不支持相对模式")
         /// while running:
         ///     dx, dy = pygame.mouse.get_rel()
         ///     yaw += dx * SENS
         ///     pitch = clamp(pitch + dy * SENS, -89, 89)   # y 向上，下移 dy 为负
         /// ```
+        ///
+        /// 返回底层是否真的进入了相对模式：Wayland 合成器不支持
+        /// pointer-constraints、浏览器拒绝 Pointer Lock 时为 `False`，
+        /// 此时 `get_rel()` 仍是位置差分。
         #[pyfunction]
-        fn set_relative(enable: bool, _vm: &VirtualMachine) {
+        fn set_relative(enable: bool, _vm: &VirtualMachine) -> bool {
             starfish_pygame::mouse::set_relative(enable)
+        }
+
+        /// 相对模式态——底层**实际**状态，不是调用意图（请求被平台拒绝
+        /// 时为 `False`）。
+        #[pyfunction]
+        fn is_relative(_vm: &VirtualMachine) -> bool {
+            starfish_pygame::mouse::is_relative()
         }
 
         /// warp 光标（垫底：仅更新状态表，不扭曲真实光标、无合成事件
