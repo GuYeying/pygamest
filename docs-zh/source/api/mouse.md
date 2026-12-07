@@ -28,8 +28,16 @@ if left:
 
 ### get_rel() -> (dx, dy)
 
-返回自上次调用本函数以来的光标位移。连续调用时逐段累加，
-适合实现鼠标视角控制：
+返回自上次调用本函数以来的光标位移，连续调用时逐段累加。取值来源
+随模式不同：
+
+- **绝对模式**（默认）：光标位置差分。光标撞到窗口边缘后位移按 0
+  计——转到边界就停。
+- **相对模式**（`set_relative(True)`）：硬件原始增量累加，不受窗口
+  边界限制，可以无限旋转；不满 1 像素的余量留到下次，慢速移动不会
+  被截成 0。
+
+统一为**逻辑中心系**（y 向上）：鼠标下移时 `dy` 为负。
 
 ```python
 dx, dy = pygame.mouse.get_rel()
@@ -65,6 +73,42 @@ pygame.mouse.set_visible(True)
 ### get_grab() -> bool
 
 返回光标当前是否被锁定。
+
+### set_relative(enable) -> bool
+
+开 / 关**相对鼠标模式**——FPS 视角的正确做法。
+
+开启后光标被锁定并隐藏，`get_rel()` 改为返回硬件增量：鼠标怎么甩都
+不会撞到窗口边界，水平能转 360° 乃至无限圈。`set_grab` 只能把光标关
+在窗口里，转到边界就停；要无限转向得用本函数。
+
+```python
+if not pygame.mouse.set_relative(True):
+    print("这台机器 / 这个浏览器不支持相对模式")
+    return
+
+yaw = 0.0
+pitch = 0.0
+while running:
+    dx, dy = pygame.mouse.get_rel()
+    yaw += dx * 0.15                                   # 不 wrap，可累加到几千度
+    pitch = max(-89.0, min(89.0, pitch + dy * 0.15))   # y 向上，下移 dy 为负
+    ...
+pygame.mouse.set_relative(False)                       # 退出时恢复
+```
+
+各端实现：Windows 用 Raw Input（`WM_INPUT`）、macOS 用
+`CGGetLastMouseDelta`、Wayland 用 `zwp_pointer_constraints_v1` 锁定 +
+`zwp_relative_pointer_v1` 的**未加速**增量、浏览器用 Pointer Lock。
+
+返回底层是否**真的**进入了相对模式：合成器不支持 pointer-constraints、
+浏览器拒绝 Pointer Lock（常见于不在用户手势里调用）时返回 `False`，
+此时 `get_rel()` 仍是位置差分。
+
+### is_relative() -> bool
+
+返回相对模式是否**实际生效**——与 `set_relative` 的返回值同源，不会
+出现"请求了但没开"的假阳性。
 
 ### get_focused() -> bool
 
