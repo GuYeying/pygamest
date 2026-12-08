@@ -45,6 +45,10 @@ pub mod pygame_modelparse;
 // pygame_tilemap = Tiled 编辑器地图（tiled 0.16 适配——分层渲染供数）
 #[cfg(feature = "tilemap")]
 pub mod pygame_tilemap;
+// pygame_wallopino = 桌面壁纸（wallopino 0.1 适配——窗口挂 WorkerW 层
+// + 全局输入转发；Windows 专属，其它目标上模块不存在）
+#[cfg(all(feature = "wallopino", target_os = "windows"))]
+pub mod pygame_wallopino;
 pub mod registry;
 pub mod args;
 pub mod bridge;

@@ -42,6 +42,9 @@ use crate::rpy::pygame_modelparse;
 #[cfg(feature = "tilemap")]
 use crate::rpy::pygame_tilemap;
 
+#[cfg(all(feature = "wallopino", target_os = "windows"))]
+use crate::rpy::pygame_wallopino;
+
 /// 多阶段 init 后注入 sys.modules（宿主壳统一入口）。
 pub fn install(vm: &VirtualMachine) {
     // 颜色表装载（`Color("name")` 命名构造依赖；双 init 错误静默——
@@ -164,6 +167,15 @@ fn try_install(vm: &VirtualMachine) -> Result<(), String> {
         &sys_modules,
         pygame_tilemap::module_def(&vm.ctx),
         "pygame_tilemap",
+    )?;
+    // pygame_wallopino = 桌面壁纸（wallopino 0.1 适配——窗口挂 WorkerW/
+    // Progman 层当动态壁纸 + 全局输入转发；Windows 专属独立顶层模块）
+    #[cfg(all(feature = "wallopino", target_os = "windows"))]
+    mount_top(
+        vm,
+        &sys_modules,
+        pygame_wallopino::module_def(&vm.ctx),
+        "pygame_wallopino",
     )?;
     Ok(())
 }

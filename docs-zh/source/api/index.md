@@ -31,5 +31,6 @@ pygame_ozz <pygame_ozz>
 pygame_live2d <pygame_live2d>
 pygame_voxel <pygame_voxel>
 pygame_tilemap <pygame_tilemap>
+pygame_wallopino <pygame_wallopino>
 pygame_modelparse <pygame_modelparse>
 ```

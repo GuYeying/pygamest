@@ -68,6 +68,11 @@ tilemap = ["dep:tiled"]
 # 名单 windows 编译期把关，feature 链构建须 windows 目标；python 面
 # create_window 运行时再判抛错）
 multi-window = ["starfish-pygame/multi-window"]
+# wallopino = 桌面壁纸（Windows 专属——pygame_wallopino 适配 crate 把本进程
+# 窗口 reparent 到 WorkerW/Progman 层，变成可交互的动态壁纸；句柄进出全是
+# isize。非 Windows 目标上即使开了本 feature 也不生成 Python 模块
+# ——`import pygame_wallopino` 直接 ImportError）
+wallopino = ["dep:pygame_wallopino"]
 
 [dependencies]
 starfish-std        = { git = "https://github.com/GuYeying/starfish", features = ["we"] }
@@ -175,6 +180,11 @@ crate-type = ["cdylib"]
 # （python.exe examples/<名>.py 直跑）；APK 壳（*_android cdylib）随迁
 # pygamest-dev/examples/——本仓 example 仅存 Rust 级 API 探针
 #（rp_hello / sig_probe / binding_probe）
+# 桌面壁纸：wallopino 0.1（WorkerW / Progman 层挂载 + 全局输入转发）。
+# 上游 crate 在非 Windows 上是空库，但依赖本身也只在本目标下拉。
+[target.'cfg(windows)'.dependencies]
+pygame_wallopino = { path = "../pygame_wallopino", optional = true }
+
 # Web：异步 IO 桥（step_coro 的 fetch spawn_local——异步化批次1）
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "0.2", default-features = false }
