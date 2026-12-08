@@ -62,6 +62,7 @@ pygamest（本仓）
 │   ├── pygame_spine/        # Spine 2D 骨骼动画轴
 │   ├── pygame_ozz/          # ozz 3D 骨骼动画轴
 │   ├── pygame_live2d/       # Live2D/Cubism 轴（独立管线 crate 的薄绑定）
+│   ├── pygame_wallopino/    # 桌面壁纸轴（WorkerW 层，Windows-only）
 │   ├── bridge.rs            # RustPython ↔ 引擎 事件/帧桥
 │   └── dependencies/        # RustPython vendored 快照（MIT）
 ├── examples/                # 契约锚点探针（发版必跑）
@@ -96,7 +97,8 @@ pygamest（本仓）
 **④ 更多的拓展模块**（feature 轴按需裁剪）：`pygame_gui`（egui 集成）·
 `pygame_physics`（Rapier 2D·3D 原生词汇）· `pygame_spine` ·
 `pygame_live2d` · `pygame_ozz`（三动画库——spine/ozz 为 crates.io ·
-git 依赖的独立适配 crate，零源码维护）
+git 依赖的独立适配 crate，零源码维护）· `pygame_wallopino`（桌面壁纸：
+窗口 reparent 到 WorkerW/Progman 层当可交互动态壁纸，Windows-only）
 
 **⑤ 更高级的渲染操作**：自定义 **WGSL 顶点 + 片元双着色器** +
 `raw_render` 直绘会话（自管相机/绑组/管线——内置绘制做不了的逐像素
@@ -164,6 +166,7 @@ img2 = pygame.image.load_from_bytes(data)            # sync 字节构造（无�
 | `pygame_physics` | Rapier 原生词汇物理（`PhysicsWorld` / `RigidBodyBuilder`，`t.draw_debug` 调试线） |
 | `pygame_spine` `pygame_ozz` `pygame_live2d` | 三动画库（2D 骨骼 / 3D 骨骼 / Cubism——路径进对象出，独立 crate 轴） |
 | `pygame_voxel` `pygame_tilemap` `pygame_modelparse` | 内容管线三件套（稀疏体素 / Tiled 地图 / 60+ 模型格式统一解析成 glTF——只出数据，渲染自理） |
+| `pygame_wallopino` | 桌面壁纸（wallopino——窗口挂 WorkerW/Progman 层，排在桌面图标背后；`attach`/`detach` + 鼠标轮询 + 全局键鼠转发，Windows-only） |
 | `pygame.next_frame` `pygame.tasks` `pygame.io.payload_list` | 帧桥 / 微调度（spawn·gather·sleep_frames）/ 分发清单 |
 
 UI 与物理示例（pygamest-dev/examples/egui_test.py、rapier_test.py）：
@@ -239,6 +242,7 @@ Android 另需环境变量（未设时脚本按常见路径探测，如 `D:/SDK/
 | [pygame_live2d](https://github.com/GuYeying/pygame_live2d) | Live2D/Cubism 独立运行时（mocari vendored + 独立 wgpu 蒙版管线） |
 | [pygame_spine](https://github.com/GuYeying/pygame_spine) | Spine 2D 独立适配（chine 纯 Rust 运行时，crates.io 依赖） |
 | [pygame_ozz](https://github.com/GuYeying/pygame_ozz) | ozz 3D 骨骼动画独立适配（ozz-animation-rs git 依赖） |
+| [pygame_wallopino](https://github.com/GuYeying/pygame_wallopino) | 桌面壁纸独立适配（wallopino——WorkerW/Progman 层挂载 + 全局键鼠转发，Windows-only） |
 | [egui-starfish-we](https://github.com/GuYeying/egui-starfish-we) | egui × starfish-we 适配（vendored egui-winit fork） |
 | [rapier-starfish-debug](https://github.com/GuYeying/rapier-starfish-debug) | Rapier 物理适配 + 通用 debug 渲染 |
 | RustPython | vendored 快照内嵌于本仓 `src/rpy/dependencies/`（MIT，零改动+三处 Android 补丁） |

@@ -68,6 +68,7 @@
 | `click_through_test.py` | 鼠标穿透 |
 | `skip_taskbar_test.py` | 任务栏隐藏 |
 | `tray_test.py` | 系统托盘 |
+| `wallopino_test.py` | 桌面壁纸（窗口挂 WorkerW 层，排在桌面图标背后；配 `wallopino_probe.py` 能力探测） |
 
 ## 泄漏回归套件（leak_a ~ leak_i）
 
