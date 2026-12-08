@@ -1,0 +1,15 @@
+[package]
+name = "pygame_wallopino"
+version = "0.1.0"
+edition = "2021"
+description = "pygamest 生态桌面壁纸适配层——wallopino 的原生风格封装（Windows-only，句柄进出均为 isize）"
+license = "MPL-2.0"
+
+# 自成 workspace 根：本 crate 是宿主 `pygamest` 的 path 依赖（不单独出仓，
+# 只服务绑定面），这里显式声明避免被上级目录的 workspace 收编。
+[workspace]
+
+# 上游 wallopino 只在 Windows 目标上有内容（crate 根 `#[cfg(target_os = "windows")]`
+# 才 re-export），非 Windows 上连依赖都不拉——保持 macOS/Linux/wasm 构建零影响。
+[target.'cfg(windows)'.dependencies]
+wallopino = "0.1.1"

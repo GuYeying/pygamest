@@ -65,6 +65,7 @@ pygamest（本仓）
 │   ├── pygame_wallopino/    # 桌面壁纸轴（WorkerW 层，Windows-only）
 │   ├── bridge.rs            # RustPython ↔ 引擎 事件/帧桥
 │   └── dependencies/        # RustPython vendored 快照（MIT）
+├── pygame_wallopino/        # 桌面壁纸适配 crate（wallopino 薄封装，仓内子 crate）
 ├── examples/                # 契约锚点探针（发版必跑）
 ├── docs-zh/ docs-en/        # API 参考（双语文档站）
 ├── reference/               # 设计稿 / 契约 / 三端构建指南
@@ -242,7 +243,6 @@ Android 另需环境变量（未设时脚本按常见路径探测，如 `D:/SDK/
 | [pygame_live2d](https://github.com/GuYeying/pygame_live2d) | Live2D/Cubism 独立运行时（mocari vendored + 独立 wgpu 蒙版管线） |
 | [pygame_spine](https://github.com/GuYeying/pygame_spine) | Spine 2D 独立适配（chine 纯 Rust 运行时，crates.io 依赖） |
 | [pygame_ozz](https://github.com/GuYeying/pygame_ozz) | ozz 3D 骨骼动画独立适配（ozz-animation-rs git 依赖） |
-| [pygame_wallopino](https://github.com/GuYeying/pygame_wallopino) | 桌面壁纸独立适配（wallopino——WorkerW/Progman 层挂载 + 全局键鼠转发，Windows-only） |
 | [egui-starfish-we](https://github.com/GuYeying/egui-starfish-we) | egui × starfish-we 适配（vendored egui-winit fork） |
 | [rapier-starfish-debug](https://github.com/GuYeying/rapier-starfish-debug) | Rapier 物理适配 + 通用 debug 渲染 |
 | RustPython | vendored 快照内嵌于本仓 `src/rpy/dependencies/`（MIT，零改动+三处 Android 补丁） |

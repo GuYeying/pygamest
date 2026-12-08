@@ -12,7 +12,8 @@ ImportError（其它平台即使开了 feature 也不生成模块）。
 窗口 reparent 进桌面壁纸层，**排在桌面图标背后**，成为可交互的动态壁纸。
 **独立顶层 Python 模块**（`import pygame_wallopino` 直达）。
 
-适配层在 `pygame_wallopino` crate，把上游三处不便外露就地抹平：`platform`
+适配层是本仓 `pygame_wallopino/` 子 crate（path 依赖，不单独出仓——只服务本
+绑定面），把上游三处不便外露就地抹平：`platform`
 是私有模块 → 换成可名的 `Monitor` 结构；错误类型混用 `windows::core::Error`
 与 `Box<dyn Error>` → 统一成 `str`；句柄进出全是 `int`（`isize`），不要求
 调用方认识 `windows` crate 的 `HWND`。
