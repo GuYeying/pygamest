@@ -164,10 +164,11 @@ use std::cell::Cell;
 
         /// create_window(size=(w,h), flags=0, id="win2") -> Screen：**多
         /// 窗口建窗 + per-id 装配**（返回新 Screen 绘制终点——render/
-        /// raw_render/flip_id 独立）。⚠️ MULTIWINDOW=False 构建/平台抛
-        /// RuntimeError（we 层 multi-window feature 白名单仅 windows
-        /// + 编译期 compile_error 把关——feature 链构建须 windows 目
-        /// 标）；"main" 为主窗保留 id；已装配重复建 = id 冲突 Err。
+        /// raw_render/flip 独立，非主窗 fill/draw_ui 同样按 id 路由）。
+        /// ⚠️ 构建未启用 multi-window feature 或平台不在白名单（仅
+        /// windows）时抛 RuntimeError（we 层 feature 白名单 + 编译期
+        /// compile_error 把关）；"main" 为主窗保留 id；已装配重复建 =
+        /// id 冲突 Err。
         #[pyfunction]
         fn create_window(
             args: CreateWindowArgs,
@@ -175,18 +176,18 @@ use std::cell::Cell;
         ) -> PyResult<PyRef<PyScreen>> {
             if !starfish_pygame::display::multi_window_supported() {
                 return Err(vm.new_runtime_error(format!(
-                    "多窗口不支持当前构建/平台（pygame.display.MULTIWINDOW = False；\
-                     平台 = {}）——multi-window feature 需 windows 目标构建",
+                    "多窗口不支持当前构建/平台（平台 = {}）——\
+                     multi-window feature 需 windows 目标构建",
                     starfish_pygame::display::platform()
                 )));
             }
             let sp = args.size.unwrap_or(SfPoint(400, 300));
-            let _size = (sp.0.max(0) as u32, sp.1.max(0) as u32);
-            let _bits = match &args.flags {
+            let size = (sp.0.max(0) as u32, sp.1.max(0) as u32);
+            let bits = match &args.flags {
                 Some(f) => flags_bits(f, vm)?,
                 None => 0,
             };
-            let _id = args.id.unwrap_or_else(|| "win2".to_string());
+            let id = args.id.unwrap_or_else(|| "win2".to_string());
             // 编译期分支：底层口仅 windows + multi-window feature 构建存
             // 在（we 白名单 compile_error 把关）——其余构建恒 Err（运行
             // 时抛错语义保留——用户定约）
@@ -293,6 +294,57 @@ use std::cell::Cell;
         #[pyfunction]
         fn get_skip_taskbar(_vm: &VirtualMachine) -> bool {
             starfish_pygame::display::get_skip_taskbar()
+        }
+
+        /// set_window_visible(id, visible)：按 id 显隐窗口（多窗口）。
+        /// 引擎没有销毁窗口的 API，"关闭面板" = 隐藏——面板窗口常驻，
+        /// 靠这条口子弹出/收起。
+        #[pyfunction]
+        fn set_window_visible(id: String, visible: bool, vm: &VirtualMachine) -> PyResult<()> {
+            starfish_pygame::display::set_window_visible(&id, visible)
+                .map_err(|e| vm.new_runtime_error(e))
+        }
+
+        /// get_window_visible(id) -> bool | None：读回窗口可见性
+        /// （None = 该 id 没有窗口）。
+        #[pyfunction]
+        fn get_window_visible(id: String, _vm: &VirtualMachine) -> Option<bool> {
+            starfish_pygame::display::window_visible(&id)
+        }
+
+        /// set_window_pos(id, x, y)：按 id 移动窗口（逻辑像素，左上角）。
+        /// 多屏场景 (0,0) = 主屏左上；负值可落到副屏。
+        #[pyfunction]
+        fn set_window_pos(id: String, x: i32, y: i32, vm: &VirtualMachine) -> PyResult<()> {
+            starfish_pygame::display::set_window_pos(&id, x, y)
+                .map_err(|e| vm.new_runtime_error(e))
+        }
+
+        /// set_window_size(id, w, h)：按 id 改窗口尺寸（逻辑像素）。
+        #[pyfunction]
+        fn set_window_size(id: String, w: u32, h: u32, vm: &VirtualMachine) -> PyResult<()> {
+            starfish_pygame::display::set_window_size(&id, w, h)
+                .map_err(|e| vm.new_runtime_error(e))
+        }
+
+        /// focus_window(id)：把该窗口抬到最前并抢焦点（面板弹出后要能
+        /// 立刻接键盘——壁纸主窗 click-through，永远拿不到焦点）。
+        #[pyfunction]
+        fn focus_window(id: String, vm: &VirtualMachine) -> PyResult<()> {
+            starfish_pygame::display::focus_window(&id).map_err(|e| vm.new_runtime_error(e))
+        }
+
+        /// set_window_title(id, title)：按 id 改窗口标题。
+        #[pyfunction]
+        fn set_window_title(id: String, title: String, vm: &VirtualMachine) -> PyResult<()> {
+            starfish_pygame::display::set_window_title(&id, &title)
+                .map_err(|e| vm.new_runtime_error(e))
+        }
+
+        /// window_count() -> int：已建窗口数（"main" 之外的多窗口数）。
+        #[pyfunction]
+        fn window_count(_vm: &VirtualMachine) -> usize {
+            starfish_pygame::display::window_count()
         }
 
         /// set_corner_radius(radius)：窗口圆角半径（物理像素；0 = 直角）。

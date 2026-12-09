@@ -123,24 +123,98 @@ Android 上即时生效（运行时覆盖清单文件的初始方向设置）；
 feature（Linux / macOS / 移动 / Web 构建不支持）；运行时同样校验，
 不支持时 `create_window` 抛 `RuntimeError`。
 
-#### create_window(size, flags=0, id="win2") -> Screen
+每个窗口是一个独立的 `Screen`：自己的交换链、自己的尺寸与逻辑画布、
+自己的 `render()` 会话与 `flip()`。**GPU 设备是共用的**——所有窗口挂在
+同一块 device / queue 上，材质、纹理、绑定组可以跨窗口直接用。这也是
+唯一可行的装配方式：多窗各自新建设备会导致跨设备提交，轻则静默不出
+图，重则 wgpu 找不到 `CommandBuffer` 直接 panic。
 
-创建副窗口并返回新的 `Screen` 绘制目标（独立的 `render()` 与
-`flip()` 会话）。
+### create_window(size=(400, 300), flags=0, id="win2") -> Screen
 
-- id —— 窗口标识；`"main"` 为主窗保留，id 冲突抛错
-- 副窗支持 render / fill / flip / get_size
+创建副窗口并返回新的 `Screen` 绘制目标。
+
+- size —— 客户区尺寸（物理像素；`NOFRAME` 下即窗口外框）
+- flags —— 窗口旗标，取值同 `set_mode`
+- id —— 窗口标识；`"main"` 为主窗保留，id 冲突抛 `RuntimeError`
+
+副窗与主窗能力对等：`render()` / `render_depth()` / `raw_render()` /
+`fill` / `blit` / `draw_ui` / `flip()` / `get_size()` / `probe()` /
+`occlusion_probe()` 全部可用。唯一例外是 `raw_compute()`——计算管线
+会话当前仅主窗。
 
 ```python
-win2 = pygame.display.create_window((400, 300), id="win2")
-with win2.render() as r:
-    r.fill((30, 30, 40))
-win2.flip()
+main = pygame.display.set_mode((640, 480))
+panel = pygame.display.create_window(size=(420, 320), id="panel")
+
+with main.render() as t:
+    t.fill((18, 20, 26))
+main.flip()
+
+with panel.render() as t:
+    t.fill((30, 30, 40))
+panel.flip()
 ```
+
+### 窗口管理
+
+建出来的窗口是**常驻**的（引擎没有销毁 API）——"关闭"语义 = 隐藏，
+"打开" = 显示 + 置前。全部按 id 定位，`"main"` 即主窗。
+
+| 函数 | 说明 |
+|---|---|
+| `set_window_visible(id, visible)` | 显隐切换 |
+| `get_window_visible(id)` | 读回可见性；`None` = 该 id 没有窗口 |
+| `set_window_pos(id, x, y)` | 移动窗口外框左上角（物理像素）|
+| `set_window_size(id, w, h)` | 改客户区尺寸（物理像素）|
+| `focus_window(id)` | 抬到最前 + 抢焦点（并强制可见）|
+| `set_window_title(id, title)` | 改标题（`NOFRAME` 下仅 Alt+Tab / 任务栏列表可见）|
+| `window_count()` | 已建窗口数（含主窗）|
+
+坐标与尺寸都是**物理像素**，不经过 DPI 逻辑缩放——175% 缩放的屏幕上
+`set_window_pos(60, 60)` 得到的窗口外框就在 (60, 60)。
+
+```python
+pygame.display.set_window_visible("panel", False)      # 先藏起来
+pygame.display.focus_window("panel")                   # 弹出（自动可见 + 置前）
+pygame.display.set_window_pos("panel", 200, 120)
+pygame.display.set_window_size("panel", 480, 360)
+pygame.display.set_window_title("panel", "控制面板")
+print(pygame.display.window_count())                   # 2
+```
+
+id 不存在时（没建过或拼错）管理器抛 `RuntimeError`；`get_window_visible`
+例外，返回 `None`。
+
+### 多窗下的 GUI
+
+`draw_ui(panel)` 画到**当前会话所属窗口**——`with win.render() as t:`
+里的 `win`，不是恒主窗。所以「A 窗渲染游戏画面、B 窗渲染 GUI」可以
+直接做：
+
+```python
+with main.render() as t:
+    t.fill((18, 20, 26))
+    # ...游戏内容...
+main.flip()
+
+with panel.render() as t:
+    t.fill((24, 24, 34))
+    t.draw_ui(ControlPanel())
+panel.flip()
+```
+
+**一个限制**：egui 的 Context 是进程级单例。两个窗口在**同一帧内**都
+调 `draw_ui` 会共用同一个 Context 和中间面，结果不可预期。安全做法是
+一帧只让一个窗口画 GUI，或者串行——一个窗口 `flip()` 完再画另一个。
+
+**输入**：副窗的指针 / 键盘事件进同一条事件流（`pygame.event.get()`），
+但 `pygame.egui` 的坐标映射按主窗逻辑尺寸换算，副窗做 GUI 交互需要
+按本窗尺寸自行换一遍。
 
 ## Screen 对象
 
-`set_mode` 与 `create_window` 返回的绘制目标。
+`set_mode` 与 `create_window` 返回的绘制目标。多窗下每个 `Screen` 对应
+一个窗口，各自的 `render()` / `flip()` / `get_size()` 只看自己那一扇。
 
 #### render()
 
@@ -189,7 +263,8 @@ with screen.raw_render(depth=True) as p:
 
 #### raw_compute() -> RawCompute
 
-计算管线会话（独立 compute pass，帧收尾回放）。
+计算管线会话（独立 compute pass，帧收尾回放）。**当前仅主窗**——副窗
+调用抛 `RuntimeError`（多窗 compute 面未接线）。
 
 #### occlusion_probe(count) -> OcclusionProbe
 

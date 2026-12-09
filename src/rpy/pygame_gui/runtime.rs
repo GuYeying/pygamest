@@ -384,6 +384,9 @@ fn build_frame(
 /// （排程未执行也 drop 安全——纹理 id 与渲染器对账后置空）。
 struct DeferredFrame {
     rc: std::rc::Rc<std::cell::RefCell<EguiRuntime>>,
+    /// 目标窗口 id（多窗批次——平台输出/光标/剪贴板按此窗回写；"main"
+    /// = 主窗）
+    id: String,
     /// 渲染目标槽键（格式+样本数——run_deferred 据此选/懒建 Renderer）
     key: RendererKey,
     desc: egui_wgpu::ScreenDescriptor,
@@ -429,10 +432,14 @@ fn discard_output(rt: &mut EguiRuntime, mut output: egui::FullOutput) {
 fn take_raw_input(
     rc: &Rc<RefCell<EguiRuntime>>,
     vm: &VirtualMachine,
+    id: &str,
 ) -> PyResult<egui::RawInput> {
     let mut rt = rc.borrow_mut();
-    starfish_pygame::display::with_window(|w| rt.state.take_egui_input_we(w))
-        .ok_or_else(|| vm.new_runtime_error("窗口未就绪（display 未初始化）"))
+    // 多窗批次：输入状态按窗口取（面板窗的指针/键盘自有状态——取自
+    // 主窗会让面板的 GUI 完全收不到本窗输入，2026-12-09 实测收敛）
+    starfish_pygame::display::with_window_id(id, |w| rt.state.take_egui_input_we(w)).ok_or_else(
+        || vm.new_runtime_error(format!("窗口 {id:?} 未就绪（display 未初始化）")),
+    )
 }
 
 /// 纯展示形态（Surface 目标专用）：剥窗口系指针事件——窗口指针坐标对
@@ -460,17 +467,18 @@ fn strip_pointer(mut raw: egui::RawInput) -> egui::RawInput {
 /// 叠加（引擎泛型 `RenderPass::defer_overlay`——零 egui 感知）。
 /// 每帧一次；恒在游戏内容之上、恒单次落屏。**指针交互主目标**（窗口
 /// 指针直通）。
-pub(crate) fn draw_ui(vm: &VirtualMachine, panel: PyObjectRef) -> PyResult<()> {
+pub(crate) fn draw_ui(vm: &VirtualMachine, panel: PyObjectRef, id: &str) -> PyResult<()> {
     let rc = EGUI.with(|c| c.borrow().as_ref().cloned());
     let Some(rc) = rc else {
         return Err(vm.new_runtime_error("pygame_gui 未初始化（先 init()）"));
     };
     // 会话探针先行（探针到排程之间同一同步调用栈、单线程——会话必然
-    // 仍存活；panel.draw 回调无法触达会话收口）
-    starfish_pygame::render::session::with_screen(|_| {}).map_err(|_| {
+    // 仍存活；panel.draw 回调无法触达会话收口）。**按 id 探**——多窗
+    // 批次下会话对象自带 id（t.draw_ui 的 t 是哪个窗就探哪个窗）。
+    starfish_pygame::render::session::with_screen_id(id, |_| {}).map_err(|_| {
         vm.new_type_error("draw_ui 须在 `with screen.render():` 会话块内调用（t = 会话对象）")
     })?;
-    let screen = starfish_pygame::display::get_screen();
+    let screen = starfish_pygame::display::get_screen_id(id);
     // ppp 帧级对账（**画布 letterbox scale × 用户缩放愿望**——两段式
     // 定约下相机基底恒等，缩放基准独立现算。2026-11-18 Android"首帧
     // 对、旋转/迟到 resize 后错位"根因：ppp 仅 init 设一次，迟到
@@ -492,7 +500,7 @@ pub(crate) fn draw_ui(vm: &VirtualMachine, panel: PyObjectRef) -> PyResult<()> {
     // screen_rect = 逻辑画布（set_mode 语义尺寸）——egui 与游戏内容同一
     // 坐标系（Android 嵌入下物理恒原生窗口，取窗口会让布局与命中分家）
     let (w, h) = screen.logical_size();
-    let mut raw = take_raw_input(&rc, vm)?;
+    let mut raw = take_raw_input(&rc, vm, id)?;
     raw.screen_rect = Some(egui::Rect::from_min_size(
         egui::Pos2::ZERO,
         egui::vec2(w as f32, h as f32),
@@ -512,8 +520,8 @@ pub(crate) fn draw_ui(vm: &VirtualMachine, panel: PyObjectRef) -> PyResult<()> {
     let compose_base = (screen.present_fit()
         * starfish_pygame::render::pixel_ortho_mvp(screen.logical_size()))
     .to_cols_array_2d();
-    draw_ui_generic(vm, rc, panel, raw, key, compose_base, |boxed| {
-        starfish_pygame::render::session::with_screen(|pass| {
+    draw_ui_generic(vm, rc, panel, raw, key, compose_base, id, |boxed| {
+        starfish_pygame::render::session::with_screen_id(id, |pass| {
             pass.defer_overlay(boxed);
         })
         .expect("会话探针刚确认存在（同栈同步，无中途收口路径）");
@@ -535,7 +543,7 @@ pub(crate) fn draw_ui_on_surface(
     let Some(rc) = rc else {
         return Err(vm.new_runtime_error("pygame_gui 未初始化（先 init()）"));
     };
-    let mut raw = strip_pointer(take_raw_input(&rc, vm)?);
+    let mut raw = strip_pointer(take_raw_input(&rc, vm, "main")?);
     // 离屏面无 DPI 概念：像素即逻辑点——ppp 恒 1.0（窗口 DPI 渗入 =
     // 布局/剪裁/字形全错位：Windows 175% 缩放下 ctx ppp=1.75 而物理
     // 尺寸被当逻辑点 → desc 错位 → 面板内容被裁空，实测）
@@ -556,7 +564,7 @@ pub(crate) fn draw_ui_on_surface(
         starfish_pygame::render::DrawTarget::size(surface),
     )
     .to_cols_array_2d();
-    draw_ui_generic(vm, rc, panel, raw, key, compose_base, |boxed| {
+    draw_ui_generic(vm, rc, panel, raw, key, compose_base, "main", |boxed| {
         surface.defer_overlay(boxed)
     })
 }
@@ -571,6 +579,7 @@ fn draw_ui_generic(
     raw: egui::RawInput,
     key: RendererKey,
     compose_base: [[f32; 4]; 4],
+    id: &str,
     schedule: impl FnOnce(
         Box<dyn FnOnce(&mut starfish_pygame::render::OverlayCtx) + 'static>,
     ),
@@ -593,6 +602,7 @@ fn draw_ui_generic(
 
     let frame = DeferredFrame {
         rc,
+        id: id.to_string(),
         key,
         desc: egui_wgpu::ScreenDescriptor {
             // 渲染目标像素尺寸 = screen_rect × ppp（egui_wgpu 契约：目标
@@ -686,8 +696,9 @@ fn run_deferred(octx: &mut starfish_pygame::render::OverlayCtx, mut frame: Defer
     }
     output.textures_delta.clear();
     let egui::FullOutput { platform_output, .. } = output; // delta 已空，余字段安全 drop
-    // 帧尾：光标可见性 / 剪贴板 / 链接
-    starfish_pygame::display::with_window(|win| {
+    // 帧尾：光标可见性 / 剪贴板 / 链接（按目标窗回写——面板窗的光标
+    // 状态不能写到主窗）
+    starfish_pygame::display::with_window_id(&frame.id, |win| {
         rt.state.handle_platform_output_we(win, platform_output)
     });
 }

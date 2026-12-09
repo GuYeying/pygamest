@@ -379,6 +379,14 @@ pub mod pygame {
 
     #[pyclass]
     impl PyScreen {
+        /// 本窗渲染目标（per-id 收敛口）：凡"取自己 Screen"一律走这里。
+        /// 多窗批次唯一的漏路由 bug——`PyScreenSession::fill` 曾直接
+        /// `display::get_screen()`（单窗下两者等价，多窗下等于恒主窗，
+        /// 2026-12-09 实测 panel 全黑）——就是绕过本口造成的。
+        fn target(&self) -> &'static starfish_pygame::render::Screen {
+            starfish_pygame::display::get_screen_id(&self.id)
+        }
+
         /// ADR-5 with 会话入口：进入 = 开启 RenderPass，退出 = finish 打包
         /// （per-id 会话槽——多窗批次各窗独立）。
         #[pymethod]
@@ -410,11 +418,10 @@ pub mod pygame {
                     bool::try_from_borrowed_object(vm, o).ok()
                 })
                 .unwrap_or(false);
-            if self.id != "main" {
-                return Err(vm.new_runtime_error(
-                    "多窗 raw overlay 为 v2 面——当前仅主窗（raw_render on main）",
-                ));
-            }
+            // 多窗口：raw pass 的目标是"当前 Screen 会话"（begin_screen_id
+            // 已按 id 切），所以主窗之外的窗口也能开 raw —— 原来是保守
+            // 拦截（v2 面未接线），实测按 id 会话回放照常落地（aurora-wall
+            // 面板窗 = 非主窗 raw 直绘，已跑通）。
             crate::rpy::pygame::render::render::raw_pass(depth, None, vm)
         }
 
@@ -439,7 +446,7 @@ pub mod pygame {
         /// canvas 下跟随页面布局变化——脚本查询用）
         #[pymethod]
         fn get_size(&self) -> (u32, u32) {
-            starfish_pygame::display::get_screen_id(&self.id).logical_size()
+            self.target().logical_size()
         }
 
         /// flip()：本窗帧提交（per-id——pygame.display.flip() 恒主窗，
@@ -447,7 +454,7 @@ pub mod pygame {
         #[pymethod]
         fn flip(&self, vm: &VirtualMachine) {
             let _ = vm;
-            starfish_pygame::display::get_screen_id(&self.id).present();
+            self.target().present();
         }
 
         /// render_depth() -> Session：**深度会话**（绘制走深度测试管线，
@@ -475,7 +482,7 @@ pub mod pygame {
             count: u32,
             vm: &VirtualMachine,
         ) -> PyResult<PyRef<crate::rpy::pygame::render::render::PyOcclusionProbe>> {
-            let screen = starfish_pygame::display::get_screen_id(&self.id);
+            let screen = self.target();
             let probe = screen.occlusion_probe(count);
             Ok(crate::rpy::pygame::render::render::PyOcclusionProbe::new(
                 probe,
@@ -490,7 +497,8 @@ pub mod pygame {
         /// 真值）。空列表 = 无可用快照（首帧 / web 无 COPY_SRC）。
         #[pymethod]
         fn probe(&self, vm: &VirtualMachine) -> PyObjectRef {
-            let items: Vec<PyObjectRef> = starfish_pygame::display::get_screen_id(&self.id)
+            let items: Vec<PyObjectRef> = self
+                .target()
                 .readback_probe()
                 .into_iter()
                 .flat_map(|(x, y, px)| {
@@ -528,6 +536,12 @@ pub mod pygame {
 
     #[pyclass]
     impl PyScreenSession {
+        /// 会话所属窗口的渲染目标（与 [`PyScreen::target`] 同义——会话
+        /// 对象只持 id，不持 Screen 引用；per-id 路由一律经此）。
+        fn target(&self) -> &'static starfish_pygame::render::Screen {
+            starfish_pygame::display::get_screen_id(&self.id)
+        }
+
         #[pymethod]
         fn __enter__(zelf: PyRef<Self>) -> PyRef<Self> {
             zelf
@@ -543,11 +557,12 @@ pub mod pygame {
         /// draw_ui(panel)（feature "gui"）：egui 面板构建 + 会话排程——
         /// "画到哪个目标"由会话对象表达。panel = pygame_gui.UiBase 子类
         /// 实例（OOP 门面，须实现 draw(self, ui)）；每帧一次；落屏在
-        /// flip 的叠加阶段（恒在游戏内容之上）。
+        /// flip 的叠加阶段（恒在游戏内容之上）。**多窗批次**：目标窗
+        /// 由会话 id 决定（尺寸/格式/事件全按本窗——2026-12-09 修）。
         #[cfg(feature = "gui")]
         #[pymethod]
         fn draw_ui(&self, panel: PyObjectRef, vm: &VirtualMachine) -> PyResult<()> {
-            crate::rpy::pygame_gui::runtime::draw_ui(vm, panel)
+            crate::rpy::pygame_gui::runtime::draw_ui(vm, panel, &self.id)
         }
 
         /// draw_debug(renderer, sink)（feature "physics2d"）：rapier 调试
@@ -580,8 +595,11 @@ pub mod pygame {
 
         #[pymethod]
         fn fill(&self, args: FillArgs, _vm: &VirtualMachine) -> PyResult<()> {
-            // Screen 例外：全局屏填充不经会话（get_screen 进程唯一）
-            starfish_pygame::display::get_screen().fill(args.color.0);
+            // 多窗批次（2026-12-09）：曾恒取 display::get_screen()（主窗），
+            // 非主窗 with 块里的 fill 会画进主窗 batch（panel 实测
+            // pack verts=0、present 只发清屏、probe 全黑）。一律走
+            // self.target()——单窗下与 get_screen() 等价，多窗下按 id 路由。
+            self.target().fill(args.color.0);
             Ok(())
         }
 

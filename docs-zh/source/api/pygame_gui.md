@@ -257,9 +257,18 @@ def draw(self, ui):
 
 #### <span class="c-func">t.draw_ui(panel)</span>（t = `with screen.render()` 会话）
 
-主屏绘制通路——**指针交互主目标**（窗口指针直通）。每帧一次；恒在
+窗口绘制通路——**指针交互主目标**（窗口指针直通）。每帧一次；恒在
 游戏内容之上、恒单次落屏（帧末统一落屏——HUD 层级语义由结构保证）。
 坐标系 = **逻辑画布**（`set_mode` 语义尺寸，与游戏内容同系）。
+
+落哪个窗口由**会话所属的 Screen 决定**，不是恒主窗：多窗下
+`with panel.render() as t: t.draw_ui(...)` 画进 `panel` 那扇（尺寸/
+格式/事件全按本窗）。所以"A 窗跑游戏、B 窗只挂 GUI"可以直接做——见
+[pygame.display 的多窗一节](display.md#多窗下的-gui)。
+
+**限制**：egui Context 是进程级单例，两个窗口同帧都 `draw_ui` 会互相
+踩；保险做法是一帧只让一个窗口画 GUI，或串行（一窗 `flip()` 完再画另
+一窗）。
 
 - :param panel: 面板（UiBase 子类实例）
 - :type panel: UiBase
