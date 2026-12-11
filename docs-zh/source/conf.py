@@ -2,11 +2,31 @@ import os
 import sys
 sys.path.insert(0, os.path.abspath('../../'))
 
+
+def _cargo_version():
+    """从 Cargo.toml 的 [package] 读版本，避免文档版本和 crate 版本漂移。"""
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+    in_pkg = False
+    try:
+        with open(os.path.join(root, 'Cargo.toml'), encoding='utf-8') as f:
+            for raw in f:
+                line = raw.strip()
+                if line.startswith('['):
+                    in_pkg = line == '[package]'
+                    continue
+                if in_pkg and line.startswith('version'):
+                    return line.split('=', 1)[1].strip().strip('"\'')
+    except OSError:
+        pass
+    return '0.0.0'
+
+
 project = 'pygamest'
 copyright = '2026, GuYeying'
 author = 'GuYeying'
 language = "zh_CN"   # 中文
-release = '0.1.0'
+release = _cargo_version()
+version = '.'.join(release.split('.')[:2])
 
 extensions = [
     "sphinx.ext.autodoc",
